@@ -35,6 +35,9 @@ function stepIndex(job: VisionJob) {
   return 0;
 }
 
+/** The first few home players carry a pulsing detection box. */
+const BOXED_PLAYERS = 3;
+
 /** Animated five-a-side pitch: players drift, the ball is passed around, a scan beam sweeps. */
 export function PitchAnimation({ progress }: { progress: number }) {
   const reduce = useReducedMotion();
@@ -58,22 +61,42 @@ export function PitchAnimation({ progress }: { progress: number }) {
           <circle cx="200" cy="100" r="28" />
           <path d="M10 60 h40 v80 h-40 M390 60 h-40 v80 h40" />
         </g>
-        {/* Players */}
+        {/* Players. A detection box moves in the same group as its player, so it cannot fall behind. */}
         {[...home.map((p) => [...p, 0]), ...away.map((p) => [...p, 1])].map(([x, y, team], i) => (
-          <motion.circle
+          <motion.g
             key={i}
-            r="6"
-            fill={team === 0 ? "#f87171" : "#60a5fa"}
-            stroke="rgba(0,0,0,0.35)"
-            strokeWidth="1.5"
-            initial={{ cx: x, cy: y }}
+            initial={{ x: 0, y: 0 }}
             animate={
               reduce
-                ? { cx: x, cy: y }
-                : { cx: [x, x + (i % 2 ? 14 : -12), x + (i % 3 ? -6 : 10), x], cy: [y, y + (i % 2 ? -10 : 12), y + 6, y] }
+                ? { x: 0, y: 0 }
+                : { x: [0, i % 2 ? 14 : -12, i % 3 ? -6 : 10, 0], y: [0, i % 2 ? -10 : 12, 6, 0] }
             }
             transition={{ duration: 6 + (i % 4), repeat: Infinity, ease: "easeInOut" }}
-          />
+          >
+            <circle
+              cx={x}
+              cy={y}
+              r="6"
+              fill={team === 0 ? "#f87171" : "#60a5fa"}
+              stroke="rgba(0,0,0,0.35)"
+              strokeWidth="1.5"
+            />
+            {!reduce && i < BOXED_PLAYERS && (
+              <motion.rect
+                x={x - 10}
+                y={y - 12}
+                width="20"
+                height="24"
+                rx="3"
+                fill="none"
+                stroke="#4ade80"
+                strokeWidth="1.2"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: [0, 1, 0] }}
+                transition={{ duration: 2.4, delay: i * 0.8, repeat: Infinity }}
+              />
+            )}
+          </motion.g>
         ))}
         {/* Ball passing between players */}
         <motion.circle
@@ -86,23 +109,6 @@ export function PitchAnimation({ progress }: { progress: number }) {
           }
           transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}
         />
-        {/* Detection brackets that pulse over players */}
-        {!reduce &&
-          home.slice(0, 3).map(([x, y], i) => (
-            <motion.rect
-              key={`box-${i}`}
-              x={x - 10}
-              y={y - 12}
-              width="20"
-              height="24"
-              rx="3"
-              fill="none"
-              stroke="#4ade80"
-              strokeWidth="1.2"
-              animate={{ opacity: [0, 1, 0] }}
-              transition={{ duration: 2.4, delay: i * 0.8, repeat: Infinity }}
-            />
-          ))}
       </svg>
       {/* Scanning beam */}
       {!reduce && (
