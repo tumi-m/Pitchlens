@@ -79,12 +79,13 @@ test("automatic upload sends the video in chunks and opens the worker job", asyn
   );
   const calls = await mockChunkedWorker(page);
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await expect(page.getByRole("heading", { name: "Video checked on your device" })).toBeVisible();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await expect(page.getByText(/\d × \d/)).toBeVisible();
   expect(calls.created).toBe(0);
+  await page.getByText("More options").click();
   await page.getByLabel("Test start (seconds)").fill("1");
   await page
-    .getByRole("button", { name: "Analyse video automatically", exact: true })
+    .getByRole("button", { name: "Analyse match", exact: true })
     .click();
   await expect(
     page.getByRole("heading", { name: "Detecting players", exact: true }),
@@ -123,14 +124,14 @@ test("hosted analysis asks for the access code and reports a rejected code", asy
   await expect(
     page.getByText("Uploaded to the Pitchlens analysis server; footage deleted after 7 days"),
   ).toBeVisible();
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
   await page
-    .getByRole("button", { name: "Analyse video automatically", exact: true })
+    .getByRole("button", { name: "Analyse match", exact: true })
     .click();
   await expect(page.getByText("Enter the access code first.")).toBeVisible();
   await page.getByLabel("Access code").fill("wrong");
   await page
-    .getByRole("button", { name: "Analyse video automatically", exact: true })
+    .getByRole("button", { name: "Analyse match", exact: true })
     .click();
   await expect(
     page.getByText("Enter the access code to analyse videos."),
@@ -147,8 +148,9 @@ test("a site without a vision worker says so and keeps manual review", async ({
     }),
   );
   await page.goto("/upload");
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
   await expect(
-    page.getByRole("button", { name: "Analyse video automatically", exact: true }),
+    page.getByRole("button", { name: "Analyse match", exact: true }),
   ).toBeDisabled();
   await page
     .getByRole("button", { name: "Open manual review instead" })
@@ -168,12 +170,13 @@ test("unavailable local vision worker does not silently fall back to a manual re
     }),
   );
   await page.goto("/upload");
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
   await expect(
     page.getByText("Start the local vision worker to analyse a match."),
   ).toBeVisible();
   await expect(
     page.getByRole("button", {
-      name: "Analyse video automatically",
+      name: "Analyse match",
       exact: true,
     }),
   ).toBeDisabled();
@@ -206,8 +209,8 @@ test("a YouTube link is sent to the worker only after the rights confirmation", 
     }),
   );
   await page.goto("/upload");
-  await page.getByRole("tab", { name: "YouTube link" }).click();
-  const analyse = page.getByRole("button", { name: "Analyse video automatically", exact: true });
+  await page.getByRole("button", { name: "Use a YouTube link" }).click();
+  const analyse = page.getByRole("button", { name: "Analyse match", exact: true });
   await page.getByLabel("YouTube video link").fill("https://example.com/clip.mp4");
   await expect(page.getByText("Paste a link to a single YouTube video")).toBeVisible();
   await page.getByLabel("YouTube video link").fill("https://youtu.be/dQw4w9WgXcQ");
@@ -225,12 +228,12 @@ test("undecodable footage warns, skips the short test and still allows the uploa
   await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, diagnostics: true } }));
   const calls = await mockChunkedWorker(page);
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles({name: "broken.mp4", mimeType: "video/mp4", buffer: Buffer.from("not a video")});
+  await page.getByLabel("Match video").setInputFiles({name: "broken.mp4", mimeType: "video/mp4", buffer: Buffer.from("not a video")});
   await expect(page.getByRole("alert").filter({ hasText: "could not decode" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Video checked on your device" })).toHaveCount(0);
+  await expect(page.getByText(/\d × \d/)).toHaveCount(0);
   expect(calls.created).toBe(0);
-  await expect(page.getByRole("button", {name: "Analyse video automatically", exact: true})).toBeEnabled();
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await expect(page.getByRole("button", {name: "Analyse match", exact: true})).toBeEnabled();
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Detecting players", exact: true })).toBeVisible();
   expect(calls.created).toBe(1);
   expect(calls.diagnostic).not.toBe("true");
@@ -245,12 +248,12 @@ test("worker recovery keeps the selected file and enables upload without reloadi
       : { available: true, hosted: true, diagnostics: true, profiles: ["general"] } });
   });
   await page.goto('/upload');
-  await page.getByLabel('Video for computer vision').setInputFiles(FIXTURE);
-  await expect(page.getByRole('heading', { name: 'Video checked on your device' })).toBeVisible();
+  await page.getByLabel('Match video').setInputFiles(FIXTURE);
+  await expect(page.getByText(/\d × \d/)).toBeVisible();
   await page.getByRole('button', { name: 'Retry connection' }).click();
-  await expect(page.getByRole('button', { name: 'Analyse video automatically', exact: true })).toBeEnabled();
-  await expect(page.getByLabel('Analysis title')).toHaveValue('review');
-  await expect(page.getByRole('heading', { name: 'Video checked on your device' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Analyse match', exact: true })).toBeEnabled();
+  await expect(page.getByLabel("Match title")).toHaveValue('review');
+  await expect(page.getByText(/\d × \d/)).toBeVisible();
 });
 
 test("transient reservation failure retries the same upload request", async ({ page }) => {
@@ -263,8 +266,8 @@ test("transient reservation failure retries the same upload request", async ({ p
     return route.fallback();
   });
   await page.goto('/upload');
-  await page.getByLabel('Video for computer vision').setInputFiles(FIXTURE);
-  await page.getByRole('button', { name: 'Analyse video automatically', exact: true }).click();
+  await page.getByLabel('Match video').setInputFiles(FIXTURE);
+  await page.getByRole('button', { name: 'Analyse match', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Detecting players', exact: true })).toBeVisible();
   expect(ids).toHaveLength(2);
   expect(ids[0]).toMatch(/^[a-f0-9-]{36}$/);
@@ -285,12 +288,22 @@ test("worker startup is retried automatically", async ({ page }) => {
   expect(attempts).toBe(2);
 });
 
-test("the upload page says possession and passes need the ball model", async ({ page }) => {
+test("a report starts on running distance, and the ball is a plain second choice", async ({ page }) => {
   await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: true, diagnostics: true } }));
+  const calls = await mockChunkedWorker(page);
+  let search = "";
+  page.on("request", (r) => { if (/\/jobs\?/.test(r.url())) search = new URL(r.url()).searchParams.get("search") ?? ""; });
   await page.goto("/upload");
-  await expect(page.getByLabel(/Player load only/)).toBeChecked();
-  await expect(page.getByText(/Possession and passes\s+need the ball model/)).toBeVisible();
-  await expect(page.getByText(/You get possession and passes automatically/)).toHaveCount(0);
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await expect(page.getByLabel("How far we ran")).toBeChecked();
+  await expect(page.getByText("Possession, passes and shots, for you to check. Takes longer.")).toBeVisible();
+  await expect(page.getByText(/The numbers are estimates/)).toBeVisible();
+  await page.getByText("Ball and passes").click();
+  await expect(page.getByLabel("Ball and passes")).toBeChecked();
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Detecting players", exact: true })).toBeVisible();
+  expect(calls.created).toBe(1);
+  expect(search).toBe("exhaustive");
 });
 
 test("a server without full-match analysis says so and offers only the 20-second test", async ({ page }) => {
@@ -300,37 +313,34 @@ test("a server without full-match analysis says so and offers only the 20-second
   await page.goto("/upload");
   await expect(page.getByTestId("test-only")).toHaveText(
     "Full-match analysis is not set up on this server yet. You can run a 20-second test.");
-  await expect(page.getByText(/On a CPU server/)).toHaveCount(0);
   // A YouTube link is always analysed in full.
-  await expect(page.getByRole("tab", { name: "YouTube link" })).toBeDisabled();
-  const analyse = page.getByRole("button", { name: "Analyse video automatically", exact: true });
+  await expect(page.getByRole("button", { name: "Use a YouTube link" })).toBeDisabled();
+  const analyse = page.getByRole("button", { name: "Analyse match", exact: true });
   // Without the decoded preview there is no test to run, so nothing is offered.
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
+  await page.getByLabel("Match video").setInputFiles(broken);
   await expect(page.getByRole("alert").filter({ hasText: "cannot analyse full matches yet" })).toBeVisible();
   await expect(analyse).toBeDisabled();
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await expect(page.getByRole("heading", { name: "Video checked on your device" })).toBeVisible();
-  const test20 = page.getByLabel(/Only analyse a 20-second test/);
-  await expect(test20).toBeChecked();
-  await expect(test20).toBeDisabled();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await expect(page.getByText(/\d × \d/)).toBeVisible();
+  await expect(page.getByLabel("20-second test")).toBeChecked();
+  await expect(page.getByLabel("Full match")).toBeDisabled();
   await analyse.click();
   await expect(page.getByRole("heading", { name: "Detecting players", exact: true })).toBeVisible();
   expect(calls.created).toBe(1);
   expect(calls.diagnostic).toBe("true");
 });
 
-test("a server with full-match analysis keeps the upload page as it was", async ({ page }) => {
+test("a server with full-match analysis offers the test and the full match", async ({ page }) => {
   await page.route("**/api/vision/health", (r) =>
     r.fulfill({ json: { available: true, hosted: true, diagnostics: true, gpu: false, fullMatch: true } }));
   await page.goto("/upload");
-  await expect(page.getByText(/On a CPU server/)).toBeVisible();
   await expect(page.getByTestId("test-only")).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: "YouTube link" })).toBeEnabled();
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  const test20 = page.getByLabel(/Only analyse a 20-second test/);
-  await expect(test20).toBeEnabled();
-  await test20.uncheck();
-  await expect(test20).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Use a YouTube link" })).toBeEnabled();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await expect(page.getByLabel("20-second test")).toBeChecked();
+  await page.getByText("Full match", { exact: true }).click();
+  await expect(page.getByLabel("Full match")).toBeChecked();
+  await expect(page.getByText(/can take longer than the match itself/)).toBeVisible();
 });
 
 test("once the upload is complete, waiting for the start neither offers Cancel upload nor cancels the analysis", async ({ page }) => {
@@ -350,8 +360,8 @@ test("once the upload is complete, waiting for the start neither offers Cancel u
     await r.fulfill({ json: { id: ID, title: "Vision test", status: "processing", stage: "Opening video", progress: 0, createdAt: 0 } }).catch(() => {});
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByText("Checking the video…").first()).toBeVisible();
   await expect.poll(() => calls.started).toBe(1);
   // Still waiting for the reply, still on the upload page: the upload itself can no
@@ -373,8 +383,8 @@ test("a dropped connection says so in words, not the browser's raw fetch error",
     return r.abort("internetdisconnected");
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByText("Connection lost. Check your signal and press Analyse again; your file is still selected.")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText(/Failed to fetch|Load failed|NetworkError/)).toHaveCount(0);
   expect(tries).toBeGreaterThan(1);
@@ -388,8 +398,8 @@ test("the daily analysis cap is shown at once instead of being retried", async (
     return r.fulfill({ status: 429, json: { detail: "This server has reached its limit of 30 analyses in 24 hours. Try again later." } });
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByText(/reached its limit of 30 analyses/)).toBeVisible({ timeout: 2000 });
   await page.waitForTimeout(1500);
   expect(tries).toBe(1);
@@ -405,10 +415,10 @@ test("an undecodable file never turns on the 20-second test, even when the serve
   });
   const calls = await mockChunkedWorker(page);
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles({ name: "phone.mov", mimeType: "video/quicktime", buffer: Buffer.from("not decodable here") });
+  await page.getByLabel("Match video").setInputFiles({ name: "phone.mov", mimeType: "video/quicktime", buffer: Buffer.from("not decodable here") });
   await expect(page.getByRole("alert").filter({ hasText: "could not decode" })).toBeVisible();
   await page.getByRole("button", { name: "Retry connection" }).click();
-  const analyse = page.getByRole("button", { name: "Analyse video automatically", exact: true });
+  const analyse = page.getByRole("button", { name: "Analyse match", exact: true });
   await expect(analyse).toBeEnabled();
   await analyse.click();
   await expect(page.getByRole("heading", { name: "Detecting players", exact: true })).toBeVisible();
@@ -445,8 +455,8 @@ test("leaving the page mid-upload never cancels the upload or a started analysis
     await r.fulfill({ json: { id: ID, title: "Vision test", status: "processing", stage: "Opening video", progress: 0, createdAt: 0 } }).catch(() => {});
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect.poll(() => sending).toBe(true);
   await leave();
   chunk();
@@ -519,8 +529,8 @@ async function mockSlowStart(page: Page, cancelReply: { requested: boolean }) {
 /** Uploads the fixture and returns the upload card's cancel button once /start was sent. */
 async function uploadAndWaitForStart(page: Page, order: string[]) {
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect.poll(() => order).toContain("start");
   // The upload card's button (the analysis page has its own "Cancel analysis").
   return page.getByText(/Keep this page open/).locator("..").getByRole("button", { name: /^Cancel (upload|analysis)$/ });
@@ -564,42 +574,33 @@ const processing = { id: ID, title: "Vision test", status: "processing", stage: 
 const uploading = { id: ID, title: "Vision test", status: "uploading", stage: "Receiving video", progress: 0, createdAt: 0 };
 const broken = { name: "match.mp4", mimeType: "video/mp4", buffer: Buffer.from("not a decodable video") };
 
-test("the upload copy matches the player-load default, and the ball-model copy when it is unticked", async ({ page }) => {
-  await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: true } }));
-  await page.goto("/upload");
-  const loadOnly = page.getByLabel(/Player load only/);
-  await expect(loadOnly).toBeChecked();
-  await expect(page.getByText("This job estimates how far each kit ran (camera pan removed).", { exact: false })).toBeVisible();
-  await expect(page.getByText("distance and xG are not measured", { exact: false })).toHaveCount(0);
-  await loadOnly.uncheck();
-  await expect(page.getByText("You get possession and passes automatically", { exact: false })).toBeVisible();
-  await expect(page.getByText("Speed and xG are not measured; running distance is a per-kit estimate.", { exact: false })).toBeVisible();
-  await expect(page.getByText("This job estimates how far each kit ran", { exact: false })).toHaveCount(0);
-});
-
 test("the analysis detail starts on Balanced whenever the ball model runs, and a chosen detail is kept", async ({ page }) => {
   let gpu = false;
   await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: true, gpu } }));
   await page.goto("/upload");
   const detail = page.getByLabel("Analysis detail");
-  const loadOnly = page.getByLabel(/Player load only/);
+  const load = page.getByText("How far we ran");
+  const ball = page.getByText("Ball and passes");
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await page.getByText("More options").click();
   // A CPU server: Quick for player load, Balanced as soon as the ball model is asked for.
   await expect(detail).toHaveValue("3");
   await expect(detail.locator("option:checked")).toHaveText(/misses many passes and shots/);
-  await loadOnly.uncheck();
+  await ball.click();
   await expect(detail).toHaveValue("6");
-  await loadOnly.check();
+  await load.click();
   await expect(detail).toHaveValue("3");
   await detail.selectOption("10");
-  await loadOnly.uncheck();
+  await ball.click();
   await expect(detail).toHaveValue("10");
-  await loadOnly.check();
+  await load.click();
   await expect(detail).toHaveValue("10");
   // A GPU server starts on Balanced even for player load.
   gpu = true;
   await page.reload();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
   await expect(detail).toHaveValue("6");
-  await loadOnly.uncheck();
+  await ball.click();
   await expect(detail).toHaveValue("6");
 });
 
@@ -626,12 +627,12 @@ test("a reloaded page resumes the same upload when the same file is chosen", asy
   await page.route(new RegExp(`/api/vision/jobs/${ID}/start$`), (r) => r.fulfill({ json: processing }));
   await page.route(new RegExp(`/api/vision/jobs/${ID}$`), (r) => r.fulfill({ json: processing }));
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect.poll(() => puts[0].length).toBe(1);
   await page.reload();
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Detecting players", exact: true })).toBeVisible();
   expect(ids).toHaveLength(2);
   expect(ids[1]).toBe(ids[0]);
@@ -657,8 +658,8 @@ test("this browser's earlier upload is named and can be cancelled before trying 
     return r.fulfill({ json: { requested: true } });
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(broken);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "earlier upload is still reserved (28%)" })).toBeVisible();
   expect(posts).toBe(1);
   await page.getByRole("button", { name: "Cancel the earlier upload" }).click();
@@ -679,8 +680,8 @@ test("a connection that stays down says how far the upload got and how to resume
     return r.fulfill({ json: { requested: true } });
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(broken);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   const lost = page.getByRole("alert").filter({
     hasText: "Connection lost at 0%. Press Analyse with the same file to continue. What was sent is kept for about 2 hours unless someone else starts an analysis.",
   });
@@ -706,8 +707,8 @@ test("an upload keeps going through a worker restart (the site answers 503 meanw
     return r.fulfill({ json: { received: broken.buffer.length } });
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(broken);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   const done = page.getByRole("heading", { name: "Detecting players", exact: true });
   await expect.poll(async () => {
     await page.clock.fastForward(16_000);
@@ -722,16 +723,16 @@ test("a file over the server's limit says how much fits and how to get under it"
   await page.goto("/upload");
   await expect(page.getByText("Up to 1 MB", { exact: false })).toBeVisible();
   // Decodable, so the readiness card is shown: without its 20-second test, which cannot be sent either.
-  await page.getByLabel("Video for computer vision").setInputFiles(paddedVideo("full-match.mp4", 2 * 1024 * 1024));
+  await page.getByLabel("Match video").setInputFiles(paddedVideo("full-match.mp4", 2 * 1024 * 1024));
   const alert = page.getByTestId("too-large");
   await expect(alert).toContainText("This video is 2 MB; this server accepts up to 1 MB.");
   // Advice an iPhone can follow: Photos trims and saves a new clip; it has no 720p export.
   await expect(alert).toContainText("In Photos, tap Edit, trim, then Save Video as New Clip");
   await expect(alert).not.toContainText("export at 720p, then");
-  await expect(page.getByRole("heading", { name: "Video checked on your device" })).toBeVisible();
+  await expect(page.getByText(/\d × \d/)).toBeVisible();
   await expect(page.getByLabel("Test start (seconds)")).toHaveCount(0);
-  await expect(page.getByLabel(/Only analyse a 20-second test/)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Analyse video automatically", exact: true })).toBeDisabled();
+  await expect(page.getByLabel("20-second test")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Analyse match", exact: true })).toHaveCount(0);
 });
 
 test("the daily limit is not retried and says when analysis resumes", async ({ page }) => {
@@ -743,8 +744,8 @@ test("the daily limit is not retried and says when analysis resumes", async ({ p
     return r.fulfill({ status: 429, json: { detail: "This server has reached its limit of 30 analyses in 24 hours.", code: "daily-limit", resetsAt } });
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(broken);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByRole("alert").filter({ hasText: "Analysis is paused until" })).toBeVisible();
   await page.waitForTimeout(1500);
   expect(posts).toBe(1);
@@ -784,8 +785,8 @@ test("leaving for another page of the site keeps the upload going, and the uploa
   );
   await page.route(new RegExp(`/api/vision/jobs/${ID}$`), (r) => r.fulfill({ json: processing }));
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(file);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(file);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect.poll(() => received, { timeout: 10_000 }).toBe(PIECE);
   const left = Date.now();
   await page.getByRole("button", { name: "Toggle mobile menu" }).click();
@@ -819,8 +820,8 @@ test("an upload that finishes after the page was left links to its report from t
   });
   await page.route("**/api/vision/jobs", (r) => r.fulfill({ json: [processing] }));
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(broken);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect.poll(() => sending).toBe(true);
   await page.getByRole("button", { name: "Toggle mobile menu" }).click();
   await page.getByRole("link", { name: "Your matches", exact: true }).first().click();
@@ -857,17 +858,18 @@ test("after a reload, the same video continues its upload with the title and tes
   await page.route(new RegExp(`/api/vision/jobs/${ID}/start$`), (r) => r.fulfill({ json: processing }));
   await page.route(new RegExp(`/api/vision/jobs/${ID}$`), (r) => r.fulfill({ json: processing }));
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(file);
-  await expect(page.getByRole("heading", { name: "Video checked on your device" })).toBeVisible();
-  await page.getByLabel("Analysis title").fill("Tekkerz Tuesday vs Lions");
+  await page.getByLabel("Match video").setInputFiles(file);
+  await expect(page.getByText(/\d × \d/)).toBeVisible();
+  await page.getByText("More options").click();
+  await page.getByLabel("Match title").fill("Tekkerz Tuesday vs Lions");
   await page.getByLabel("Test start (seconds)").fill("2");
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect.poll(() => puts[0]).toEqual([0, PIECE]);
   await page.reload();
   // The page names the unfinished upload before a file is chosen.
   await expect(page.getByTestId("unfinished-upload")).toContainText('Unfinished upload: "Tekkerz Tuesday vs Lions", test 0:02–0:22');
   // Choosing the video again resets the title and test start; continuing keeps the originals.
-  await page.getByLabel("Video for computer vision").setInputFiles(file);
+  await page.getByLabel("Match video").setInputFiles(file);
   await expect(page.getByRole("button", { name: "Start again with these options" })).toBeVisible();
   await page.getByRole("button", { name: "Continue this upload" }).click();
   await expect(page.getByRole("heading", { name: "Detecting players", exact: true })).toBeVisible();
@@ -879,14 +881,12 @@ test("after a reload, the same video continues its upload with the title and tes
   expect(puts[1][0]).toBe(PIECE);
 });
 
-test("the short-test checkbox says it only analyses a test, and how the full match follows", async ({ page }) => {
+test("the short test says how the full match follows", async ({ page }) => {
   await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: false, diagnostics: true } }));
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  const box = page.getByLabel(/Only analyse a 20-second test/);
-  await expect(box).toBeChecked();
-  await expect(page.getByText("After the test you can analyse the full match from its report, without uploading again.")).toBeVisible();
-  await expect(page.getByText(/before analysing the full match/)).toHaveCount(0);
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await expect(page.getByLabel("20-second test")).toBeChecked();
+  await expect(page.getByText("Check it works first. The full match follows without uploading again.")).toBeVisible();
 });
 
 test("the readiness card shows the file size and the upload card how much has been sent", async ({ page }) => {
@@ -901,9 +901,9 @@ test("the readiness card shows the file size and the upload card how much has be
     await r.fallback();
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(paddedVideo("match.mp4", 9 * 1024 * 1024));
+  await page.getByLabel("Match video").setInputFiles(paddedVideo("match.mp4", 9 * 1024 * 1024));
   await expect(page.getByLabel("Video readiness")).toContainText("9.0 MB to upload");
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByTestId("upload-bytes")).toContainText("4.0 MB of 9.0 MB");
   release();
   await expect(page.getByRole("heading", { name: "Detecting players", exact: true })).toBeVisible();
@@ -935,8 +935,8 @@ test("the screen is kept awake while the upload runs, asked for again when the p
     await r.fallback();
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(broken);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect.poll(() => sending).toBe(true);
   await expect.poll(async () => (await wake()).requests).toEqual(["screen"]);
   await expect(page.getByText(/we keep the screen awake while it uploads/)).toBeVisible();
@@ -968,8 +968,8 @@ test("a cancelled upload releases the screen", async ({ page }) => {
     await r.fallback().catch(() => {});
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(broken);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect.poll(() => sending).toBe(true);
   await page.getByRole("button", { name: "Cancel upload" }).click();
   await expect(page.getByText("Upload cancelled. Your file is still selected.")).toBeVisible();
@@ -991,8 +991,8 @@ test("without Screen Wake Lock the upload still works and asks to keep the scree
     await r.fallback();
   });
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(broken);
-  await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
+  await page.getByLabel("Match video").setInputFiles(broken);
+  await page.getByRole("button", { name: "Analyse match", exact: true }).click();
   await expect(page.getByText("Keep this page open and the screen on until the upload finishes.", { exact: false })).toBeVisible();
   await expect(page.getByText(/we keep the screen awake/)).toHaveCount(0);
   release();
@@ -1003,23 +1003,25 @@ test("without Screen Wake Lock the upload still works and asks to keep the scree
 test("a 360p video gets one note about the small ball, not two", async ({ page }) => {
   await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: false, diagnostics: true } }));
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  await expect(page.getByRole("heading", { name: "Video checked on your device" })).toBeVisible();
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await expect(page.getByText(/\d × \d/)).toBeVisible();
   await expect(page.getByText(/about the size of a boot/)).toHaveCount(1);
-  await expect(page.getByLabel(/Player load only/)).toHaveAccessibleName(/Player load only: running distance per team, quicker/);
 });
 
-test("on a phone the video picker is on the first screen; on a desktop the feature cards stay", async ({ page }) => {
-  await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: false } }));
+test("the first screen is one button, and settings wait behind More options", async ({ page }) => {
+  await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: false, diagnostics: true } }));
   await page.setViewportSize({ width: 390, height: 664 });
   await page.goto("/upload");
-  await expect(page.getByRole("heading", { name: "Let the footage do the talking." })).toBeVisible();
-  const picker = page.getByLabel("Video for computer vision");
-  expect((await picker.boundingBox())!.y).toBeLessThan(664);
-  await expect(page.getByText("Player + ball detection")).toBeHidden();
-  await page.setViewportSize({ width: 1280, height: 800 });
-  for (const card of ["Player + ball detection", "Kit grouping + tracking", "Evidence-linked analytics"])
-    await expect(page.getByText(card)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Get an AI report on your match" })).toBeVisible();
+  const picker = (await page.getByText("Choose match video").boundingBox())!;
+  expect(picker.y + picker.height).toBeLessThan(664);
+  await expect(page.getByRole("button", { name: "Analyse match", exact: true })).toHaveCount(0);
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  await expect(page.getByRole("button", { name: "Analyse match", exact: true })).toBeEnabled();
+  await expect(page.getByLabel("Footage type")).toBeHidden();
+  await page.getByText("More options").click();
+  await expect(page.getByLabel("Footage type")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
 });
 
 test("a missing or refused access code brings its field into view with the cursor in it", async ({ page }) => {
@@ -1036,8 +1038,8 @@ test("a missing or refused access code brings its field into view with the curso
     return !!box && box.y >= 0 && box.y + box.height <= 844;
   };
   await page.goto("/upload");
-  await page.getByLabel("Video for computer vision").setInputFiles(FIXTURE);
-  const analyse = page.getByRole("button", { name: "Analyse video automatically", exact: true });
+  await page.getByLabel("Match video").setInputFiles(FIXTURE);
+  const analyse = page.getByRole("button", { name: "Analyse match", exact: true });
   await analyse.click();
   await expect(page.getByText("Enter the access code first.")).toBeVisible();
   await expect(field).toBeFocused();

@@ -132,6 +132,6 @@ test("the upload page says what a report costs before the upload, and only where
   await expect(note).toContainText("uses 1 of your 3 match credits");
   required = false;
   await page.reload();
-  await expect(page.getByText(/Analysis runs on a GPU/)).toBeVisible();
+  await expect(page.getByText("Choose match video")).toBeVisible();
   await expect(note).toHaveCount(0);
 });
