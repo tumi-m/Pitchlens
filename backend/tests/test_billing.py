@@ -493,3 +493,161 @@ def test_a_full_refund_takes_the_credit_back_once(payments):
     assert balance(client) == 0
     assert client.get("/billing/summary").json()["orders"][0]["state"] == "refunded"
     assert webhook(client, {**refund, "transaction_reference": "someone-else"}, event="refund.processed").json()["ignored"]
+
+
+# ---------------------------------------------------------------- found in review
+def settled(client, job):
+    import time
+
+    from app.vision import server
+
+    for _ in range(300):
+        status = client.get(f"/jobs/{job}").json()
+        if status["status"] in ("completed", "failed", "cancelled") and server.active is None:
+            return status
+        time.sleep(0.01)
+    raise AssertionError(status)
+
+
+def test_a_retry_cannot_slip_in_before_the_refund(matches, monkeypatch):
+    """The worker must not be free while the stopped run's credit is still out."""
+    from app.vision import server
+
+    client, root, charges, outcome, upload = matches
+    buy(client, root, charges)
+    seen = []
+    real = billing.return_credit
+
+    def slow(where, job_id):
+        seen.append((server.active, server.lock._is_owned()))
+        real(where, job_id)
+
+    monkeypatch.setattr(billing, "return_credit", slow)
+
+    def crash(out):
+        raise RuntimeError("engine")
+
+    outcome["run"] = crash
+    job = upload()["id"]
+    assert seen == [(job, True)]
+    outcome["run"] = lambda out: out.write_text("{}")
+    assert client.post(f"/jobs/{job}/retry").status_code == 200
+    assert settled(client, job)["status"] == "completed"
+    assert balance(client) == 0
+
+
+def test_a_start_that_breaks_after_payment_returns_the_credit(matches, monkeypatch):
+    from app.vision import server
+
+    client, root, charges, _, upload = matches
+    buy(client, root, charges)
+
+    def full():
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(server, "record_start", full)
+    with pytest.raises(AssertionError):
+        upload()
+    assert balance(client) == 1
+
+
+def test_a_run_that_fails_after_writing_its_report_does_not_hand_it_out(matches):
+    client, root, charges, outcome, upload = matches
+    buy(client, root, charges)
+
+    def late(out):
+        out.write_text("{}")
+        raise OSError(28, "No space left on device")
+
+    outcome["run"] = late
+    job = upload()["id"]
+    assert balance(client) == 1
+    assert client.get(f"/jobs/{job}/result").status_code != 200
+
+
+@pytest.mark.parametrize("change", [{"attempts": 3}, {"video": None}])
+def test_an_interrupted_match_that_cannot_be_retried_returns_its_credit(matches, change):
+    from app.vision import server
+
+    client, root, charges, _, upload = matches
+    buy(client, root, charges)
+    path = root / upload()["id"] / "status.json"
+    status = {**json.loads(path.read_text()), "status": "interrupted"}
+    path.write_text(json.dumps(status))
+    server.return_owed_credits()
+    assert balance(client) == 0  # Retry still works, on the credit it holds
+    path.write_text(json.dumps({**status, **change}))
+    server.return_owed_credits()
+    server.return_owed_credits()
+    assert balance(client) == 1
+
+
+def test_a_broken_ledger_never_stops_someone_deleting_their_match(matches, monkeypatch):
+    import sqlite3
+
+    client, root, charges, _, upload = matches
+    buy(client, root, charges)
+    job = upload()["id"]
+    path = root / job / "status.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "status": "failed"}))
+
+    def broken(where, job_id):
+        assert not (where / job_id / "video").exists()  # space was freed first
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(billing, "return_credit", broken)
+    assert client.delete(f"/jobs/{job}").status_code == 200
+    assert not (root / job).exists()
+
+
+def test_a_receipt_moves_only_what_its_payer_bought(payments):
+    client, root, _, charges = payments
+    ref = buy(client, root, charges)
+    friend = {"x-pitchlens-owner": "d" * 32}
+    receipt = {"reference": ref, "email": EMAIL}
+    assert client.post("/billing/restore", json=receipt, headers=friend).json() == {"balance": 1}
+    for _ in range(5):
+        made = client.post("/billing/checkout", json={"email": "friend@example.com", "requestId": uuid.uuid4().hex}, headers=friend)
+        client.post("/billing/verify", json={"reference": made.json()["reference"]}, headers=friend)
+    # The first buyer still has the receipt: it never reaches the friend's own five.
+    for _ in range(3):
+        assert client.post("/billing/restore", json=receipt).json() == {"balance": 1}
+    assert client.get("/billing/summary", headers=friend).json()["balance"] == 5
+
+
+def test_a_credit_returned_to_a_lost_phone_can_still_be_moved(payments, monkeypatch):
+    client, root, _, charges = payments
+    monkeypatch.setenv("VISION_REQUIRE_CREDITS", "1")
+    ref = buy(client, root, charges, 2)
+    job = "a" * 32
+    billing.take_credit(root, OWNER, job)
+    phone = {"x-pitchlens-owner": "d" * 32}
+
+    def restore():
+        return client.post("/billing/restore", json={"reference": ref, "email": EMAIL}, headers=phone).json()["balance"]
+
+    assert restore() == 1
+    billing.return_credit(root, job)  # back to the browser that paid
+    assert balance(client) == 1
+    assert restore() == 2 and restore() == 2 and balance(client) == 0
+
+
+def test_a_refund_that_overtakes_its_charge_leaves_no_credit(payments):
+    client, _, _, charges = payments
+    ref = checkout(client).json()["reference"]
+    refund = {"transaction_reference": ref, "amount": 1500, "currency": "ZAR"}
+    assert webhook(client, refund, event="refund.processed").json() == {"received": True}
+    assert webhook(client, charges[ref]).status_code == 200
+    assert balance(client) == 0
+
+
+def test_a_payment_settles_with_the_browser_that_holds_the_order(payments):
+    client, root, _, charges = payments
+    ref = checkout(client).json()["reference"]
+    before = billing.order_for(root, ref)
+    phone = "d" * 32
+    with billing.database(root) as db:
+        db.execute("UPDATE orders SET owner=?", (hashlib.sha256(phone.encode()).hexdigest(),))
+    billing.settle(root, before, charges[ref])
+    assert balance(client) == 0
+    assert client.get("/billing/summary", headers={"x-pitchlens-owner": phone}).json()["balance"] == 1

@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Film, Loader2, Pause, Play, Share2, Trash2 } from "lucide-react";
 import { clockTime, sizeLabel } from "@/lib/review/vision";
-import { ReelError, cutReel, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
+import { ReelError, cutReel, measureSeconds, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
 import {
   KINDS, MAX_MOMENTS, byTime, clipsFor, finalScore, kindLabel, loadReel, reelFileName, reelKey, reelSeconds, reelSummary, saveReel,
   type Moment, type MomentKind, type Side,
@@ -58,6 +58,7 @@ export function ReelMaker() {
     setUrl(URL.createObjectURL(next));
     setDuration(0);
     setNow(0);
+    setPlaying(false); // changing the video stops it without a pause event
     setTeams(earlier?.teams ?? DEFAULT_TEAMS);
     setMoments(earlier?.moments ?? []);
     setReel(null);
@@ -71,6 +72,22 @@ export function ReelMaker() {
     el.currentTime = Math.min(el.duration || 0, Math.max(0, t));
     setNow(el.currentTime);
   }, []);
+
+  function toggle() {
+    const el = player.current;
+    if (!el) return;
+    if (el.paused) void el.play().catch(() => {});
+    else el.pause();
+  }
+
+  async function loaded(el: HTMLVideoElement, of: File) {
+    el.playbackRate = speed;
+    let length = el.duration;
+    if (!Number.isFinite(length)) length = await measureSeconds(of).catch(() => 0);
+    if (player.current !== el || el.src !== url) return; // another video was chosen meanwhile
+    setDuration(length);
+    if (!length) setError("This recording does not say how long it is. Save it again as an MP4 and choose that.");
+  }
 
   function setRate(rate: number) {
     setSpeed(rate);
@@ -99,6 +116,7 @@ export function ReelMaker() {
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
       });
+      if (controller.signal.aborted) return;
       setReel({
         ...made,
         url: URL.createObjectURL(made.blob),
@@ -173,14 +191,11 @@ export function ReelMaker() {
             playsInline
             preload="metadata"
             className="w-full max-h-[45vh] lg:max-h-[62vh] bg-black"
-            onLoadedMetadata={(e) => {
-              setDuration(Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0);
-              e.currentTarget.playbackRate = speed;
-            }}
+            onLoadedMetadata={(e) => void loaded(e.currentTarget, file)}
             onTimeUpdate={(e) => setNow(e.currentTarget.currentTime)}
             onPlay={() => setPlaying(true)}
             onPause={() => setPlaying(false)}
-            onClick={() => (playing ? player.current?.pause() : void player.current?.play())}
+            onClick={toggle}
             onError={() => setError("This browser cannot play this video. Try Safari or Chrome, or save the video as an H.264 MP4.")}
           />
           <div className="px-4 pt-2 pb-3 space-y-2">
@@ -199,7 +214,7 @@ export function ReelMaker() {
               <button
                 className="pitch-button-secondary min-h-11 px-4"
                 aria-label={playing ? "Pause" : "Play"}
-                onClick={() => (playing ? player.current?.pause() : void player.current?.play().catch(() => {}))}
+                onClick={toggle}
               >
                 {playing ? <Pause size={18} /> : <Play size={18} />}
               </button>

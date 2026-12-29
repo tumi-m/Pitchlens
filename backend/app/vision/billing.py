@@ -268,6 +268,11 @@ def settle(root, order, data):
             or previous["transaction_id"] != str(transaction)
         ):
             raise HTTPException(409, "Payment was already allocated to another order")
+        # Read again here: the order may have been refunded, or moved to another
+        # browser, while Paystack was answering.
+        current = db.execute("SELECT owner, state FROM orders WHERE reference=?", (order["reference"],)).fetchone()
+        if current["state"] == "refunded":
+            return {"state": "refunded", "reference": order["reference"], "mode": mode}
         db.execute(
             "INSERT OR IGNORE INTO settlements VALUES (?, ?)",
             (str(transaction), order["reference"]),
@@ -276,15 +281,43 @@ def settle(root, order, data):
             "INSERT OR IGNORE INTO ledger VALUES (?, ?, ?, ?, ?)",
             (
                 f"payment:{order['reference']}",
-                order["owner"],
+                current["owner"],
                 order["credits"],
                 order["reference"],
                 time.time(),
             ),
         )
-        # A charge.success redelivered after a refund must not read as paid again.
-        db.execute("UPDATE orders SET state='paid' WHERE reference=? AND state<>'refunded'", (order["reference"],))
+        db.execute("UPDATE orders SET state='paid' WHERE reference=?", (order["reference"],))
     return {"state": "paid", "reference": order["reference"], "mode": mode}
+
+
+def move_credits(db, reference, owner):
+    """Bring this payer's unspent credits to `owner`, and never anyone else's.
+
+    They can sit with the browser holding the orders now, or with the one that
+    bought them (a failed match returns its credit there, even after a move).
+    From each, at most what this email paid for: a receipt handed on must not
+    keep a claim to credits its new holder buys later.
+    """
+    payer = db.execute("SELECT email_hash FROM orders WHERE reference=?", (reference,)).fetchone()[0]
+    paid = db.execute(
+        "SELECT o.reference, o.credits, o.owner AS holder, l.owner AS buyer FROM orders o "
+        "JOIN ledger l ON l.entry='payment:'||o.reference WHERE o.email_hash=? AND o.state='paid'",
+        (payer,),
+    ).fetchall()
+    this = next((o for o in paid if o["reference"] == reference), None)
+    if this is None:
+        return
+    for source in {this["holder"], this["buyer"]} - {owner}:
+        orders = [o for o in paid if source in (o["holder"], o["buyer"])]
+        amount = min(_balance(db, source), sum(o["credits"] for o in orders))
+        if amount > 0:
+            move = uuid.uuid4().hex
+            for account, delta, side in ((source, -amount, "out"), (owner, amount, "in")):
+                db.execute("INSERT INTO ledger VALUES (?, ?, ?, ?, ?)", (f"move:{move}:{side}", account, delta, f"move:{move}", time.time()))
+        for o in orders:
+            if o["holder"] == source:
+                db.execute("UPDATE OR IGNORE orders SET owner=? WHERE reference=?", (owner, o["reference"]))
 
 
 def reverse(root, data):
@@ -298,18 +331,18 @@ def reverse(root, data):
         amount = int(data.get("amount"))
     except (TypeError, ValueError):
         return False
-    if order["state"] != "paid" or data.get("currency") != "ZAR" or amount != order["amount"]:
+    if data.get("currency") != "ZAR" or amount != order["amount"]:
         return False
     with database(root) as db:
-        paid = db.execute(
-            "SELECT owner FROM ledger WHERE entry=?", (f"payment:{order['reference']}",)
-        ).fetchone()
-        if paid is None:
-            return False
-        db.execute(
-            "INSERT OR IGNORE INTO ledger VALUES (?, ?, ?, ?, ?)",
-            (f"refund:{order['reference']}", paid["owner"], -order["credits"], order["reference"], time.time()),
-        )
+        current = db.execute("SELECT owner, state FROM orders WHERE reference=?", (order["reference"],)).fetchone()
+        if current["state"] == "refunded":
+            return True
+        if current["state"] == "paid":
+            db.execute(
+                "INSERT OR IGNORE INTO ledger VALUES (?, ?, ?, ?, ?)",
+                (f"refund:{order['reference']}", current["owner"], -order["credits"], order["reference"], time.time()),
+            )
+        # A refund that overtakes its own charge: the late charge then grants nothing.
         db.execute("UPDATE orders SET state='refunded' WHERE reference=?", (order["reference"],))
     return True
 
@@ -439,11 +472,7 @@ def router(root):
         if order["state"] != "paid" or not hmac.compare_digest(given, order["email_hash"]):
             raise HTTPException(404, "Payment not found")
         with database(root()) as db:
-            # Read inside the transaction: the account may have moved since.
-            earlier = db.execute("SELECT owner FROM orders WHERE reference=?", (order["reference"],)).fetchone()["owner"]
-            if earlier != owner:
-                db.execute("UPDATE ledger SET owner=? WHERE owner=?", (owner, earlier))
-                db.execute("UPDATE OR IGNORE orders SET owner=? WHERE owner=?", (owner, earlier))
+            move_credits(db, order["reference"], owner)
             balance = _balance(db, owner)
         return {"balance": balance}
 

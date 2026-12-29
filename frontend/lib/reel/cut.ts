@@ -63,6 +63,17 @@ export function drawOverlay(ctx: Context2D, width: number, height: number, match
   ctx.fillText("Pitchlens", width - margin, height - margin - box / 2);
 }
 
+/** For recordings that do not store their length (some browser and screen recorders). */
+export async function measureSeconds(file: Blob): Promise<number> {
+  const mb = await import("mediabunny");
+  const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
+  try {
+    return await input.computeDuration();
+  } finally {
+    input.dispose();
+  }
+}
+
 export async function cutReel(
   file: Blob,
   clips: Clip[],
@@ -95,17 +106,25 @@ export async function cutReel(
     const total = clips.reduce((sum, c) => sum + c.to - c.from, 0);
     const report = (done: number) => onProgress?.(Math.min(1, done / total));
     let soundEnd = 0;
-    /** Copies the sound under one clip; `from` in the match plays at `at` in the reel. */
+    /**
+     * Copies the sound under one clip; `from` in the match plays at `at` in the reel.
+     * Packets are laid end to end across cuts: browsers play them back to back and
+     * ignore small holes, so a hole at every cut pulls the sound ahead of the picture.
+     * The first packet is the one nearest to where the sound stands, which keeps the
+     * error within half a packet (about 10 ms) however many clips there are.
+     */
     const copySound = async (from: number, to: number, at: number) => {
       if (!sound) return;
-      const first = (await sound.sink.getPacket(from)) ?? (await sound.sink.getFirstPacket());
-      if (!first) return;
+      const around = (await sound.sink.getPacket(from)) ?? (await sound.sink.getFirstPacket());
+      if (!around) return;
+      const first = (await sound.sink.getPacket(from - 2 * around.duration)) ?? (await sound.sink.getFirstPacket())!;
       for await (const packet of sound.sink.packets(first)) {
         signal?.throwIfAborted();
-        if (packet.timestamp >= to) break;
-        const timestamp = at + packet.timestamp - from;
-        // Never on top of the previous clip's last packet: players drop out of sync.
-        if (timestamp < soundEnd - 1e-4) continue;
+        const wanted = at + packet.timestamp - from;
+        if (packet.timestamp >= to || soundEnd + packet.duration / 2 >= at + to - from) break;
+        if (wanted < soundEnd - packet.duration / 2) continue;
+        // A real silence in the recording (sound that starts late) stays where it is.
+        const timestamp = wanted - soundEnd >= packet.duration ? wanted : soundEnd;
         await sound.source.add(packet.clone({ timestamp }), { decoderConfig: sound.config });
         soundEnd = timestamp + packet.duration;
       }
@@ -122,17 +141,21 @@ export async function cutReel(
       if (sound) output.addAudioTrack(sound.source);
       await output.start();
       const sink = new mb.EncodedPacketSink(video);
-      let previousEnd = -1;
+      // Whole pictures can be many seconds apart. A clip whose first one lies inside the
+      // clip before it simply carries that clip on: nothing is left out or shown twice.
+      const parts: { start: EncodedPacket; to: number }[] = [];
       for (const clip of clips) {
-        const key = (await sink.getKeyPacket(clip.from)) ?? (await sink.getFirstKeyPacket());
-        if (!key || key.timestamp >= clip.to) continue;
-        // Whole pictures can be many seconds apart: never replay what the last clip showed.
-        const start = key.timestamp < previousEnd ? await sink.getNextKeyPacket(key) : key;
+        const start = (await sink.getKeyPacket(clip.from)) ?? (await sink.getFirstKeyPacket());
         if (!start || start.timestamp >= clip.to) continue;
+        const last = parts[parts.length - 1];
+        if (last && start.timestamp <= last.to) last.to = clip.to;
+        else parts.push({ start, to: clip.to });
+      }
+      for (const { start, to } of parts) {
         let end = start.timestamp;
         for await (const packet of sink.packets(start)) {
           signal?.throwIfAborted();
-          if (packet.timestamp >= clip.to) break;
+          if (packet.timestamp >= to) break;
           // Pictures stored after the first one but shown before it need the footage we left out.
           if (packet.timestamp < start.timestamp) continue;
           await source.add(packet.clone({ timestamp: at + packet.timestamp - start.timestamp }) as EncodedPacket, {
@@ -143,7 +166,6 @@ export async function cutReel(
         }
         await copySound(start.timestamp, end, at);
         at += end - start.timestamp;
-        previousEnd = end;
       }
     } else {
       if (!(await video.canDecode()))
@@ -165,7 +187,11 @@ export async function cutReel(
       if (sound) output.addAudioTrack(sound.source);
       await output.start();
       const sink = new mb.CanvasSink(video, { width, height, fit: "contain", poolSize: 2 });
-      for (const clip of clips) {
+      // Some recordings do not start at 0: before the first picture there is nothing to show.
+      const begins = await video.getFirstTimestamp();
+      for (const wanted of clips) {
+        const clip = { ...wanted, from: Math.max(wanted.from, begins) };
+        if (clip.to <= clip.from) continue;
         let shown = -Infinity;
         for await (const frame of sink.canvases(clip.from, clip.to)) {
           signal?.throwIfAborted();
@@ -185,6 +211,7 @@ export async function cutReel(
     if (at <= 0) throw new ReelError("No video was found at the tagged moments.");
     signal?.throwIfAborted();
     await output.finalize();
+    signal?.throwIfAborted();
     onProgress?.(1);
     return { blob: new Blob([target.buffer!], { type: "video/mp4" }), seconds: at, hasSound: soundEnd > 0 };
   } catch (e) {

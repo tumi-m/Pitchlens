@@ -736,17 +736,18 @@ def work(directory, status, event):
                     spend_ledger().close(spend_id, {"seconds": 0.0, "usd": 0.0, "outcome": "not-started"})
             except (OSError, ValueError) as exc:
                 logging.warning("Could not close job %s's GPU spend entry: %s", job_id, exc)
+        # No report, no charge. An interrupted match keeps its credit: Retry uses it.
+        undelivered = status.get("status") in ("failed", "cancelled")
+        if undelivered:
+            # It may have failed just after writing the report.
+            (directory / "result.json").unlink(missing_ok=True)
         with lock:
+            if undelivered:
+                give_back(job_id)
             if active == job_id:
                 active = None
             cancellations.pop(job_id, None)
         outcome = status.get("status")
-        if outcome in ("failed", "cancelled"):
-            # No report, no charge. An interrupted match keeps its credit: Retry uses it.
-            try:
-                billing.return_credit(ROOT, job_id)
-            except Exception:
-                logging.exception("Could not return the credit of job %s", job_id)
         ops_log.info(
             "job=%s event=%s engine=%s seconds=%d reason=%s",
             job_id,
@@ -864,6 +865,31 @@ def recover_after_restart():
                 upload_sizes[active] = data["expectedBytes"]
     for _, path, data in uploads:
         _interrupt(path, data)
+    return_owed_credits()
+
+
+def give_back(job_id):
+    """Return a match's credit. Call holding `lock`, before `active` is cleared: a retry
+    let in first would find the match still paid for and then run on the refund.
+    A ledger that cannot be written (a full volume) never blocks the caller;
+    return_owed_credits tries again."""
+    try:
+        billing.return_credit(ROOT, job_id)
+    except Exception:
+        logging.exception("Could not return the credit of job %s", job_id)
+
+
+def return_owed_credits():
+    """Matches that will never deliver a report and still hold a credit: failed or
+    cancelled ones, and interrupted ones Retry can no longer save."""
+    for path in ROOT.glob("*/status.json"):
+        with lock:
+            data = _read_json(path, {})
+            if not isinstance(data, dict) or "id" not in data or data.get("maxSeconds") or data["id"] == active:
+                continue
+            stopped = data.get("status") in ("failed", "cancelled")
+            if stopped or (data.get("status") == "interrupted" and not with_retryable(path.parent, data)["retryable"]):
+                give_back(data["id"])
 
 
 def _interrupt(path, data, interrupted_by=None):
@@ -894,6 +920,7 @@ def release(job_id, directory, status, stage):
         upload_activity.pop(job_id, None)
         upload_started.pop(job_id, None)
         upload_sizes.pop(job_id, None)
+        give_back(job_id)
         if active == job_id:
             active = None
 
@@ -1014,6 +1041,7 @@ def delete_expired():
         except (OSError, ValueError):
             continue
         expire_if_due(path.parent, data)
+    return_owed_credits()
 
 
 def _remove_label_frames(directory):
@@ -1244,18 +1272,22 @@ def begin(directory, status, size):
             raise HTTPException(409, "This upload was cancelled. Start again.")
         if not status.get("maxSeconds"):
             billing.take_credit(ROOT, status.get("owner"), job_id)
-        # countedAt: the start this run used, given back if the GPU refuses it.
-        status.update(video=metadata, fileSize=size, status="processing", countedAt=record_start())
-        status.pop("receivedBytes", None)
-        status.pop("expectedBytes", None)
-        _mark_deployment(status)
-        write_status(directory, status)
-        upload_activity.pop(job_id, None)
-        upload_started.pop(job_id, None)
-        upload_sizes.pop(job_id, None)
-        event = threading.Event()
-        cancellations[job_id] = event
-        pool.submit(work, directory, status, event)
+        try:
+            # countedAt: the start this run used, given back if the GPU refuses it.
+            status.update(video=metadata, fileSize=size, status="processing", countedAt=record_start())
+            status.pop("receivedBytes", None)
+            status.pop("expectedBytes", None)
+            _mark_deployment(status)
+            write_status(directory, status)
+            upload_activity.pop(job_id, None)
+            upload_started.pop(job_id, None)
+            upload_sizes.pop(job_id, None)
+            event = threading.Event()
+            cancellations[job_id] = event
+            pool.submit(work, directory, status, event)
+        except BaseException:
+            give_back(job_id)  # nothing was started
+            raise
     return public(status)
 
 
@@ -1478,6 +1510,7 @@ def fetch_and_work(directory, status, event, url):
         remove_footage(directory, keep=("video", "labelframes") if handed_over else ())
         if not handed_over:
             with lock:
+                give_back(status["id"])
                 if active == status["id"]:
                     active = None
                 cancellations.pop(status["id"], None)
@@ -3038,8 +3071,11 @@ def delete_job(job_id: str):
             if job_id == active or job_id in calibrating:
                 raise HTTPException(409, "Cancel processing and wait for it to stop before deleting")
             # An unfinished paid match being deleted gives its credit back.
-            if (_read_json(directory / "status.json", {}) or {}).get("status") not in (None, "completed"):
-                billing.return_credit(ROOT, job_id)
+            # The footage goes first: on a full volume the ledger needs the space.
+            ended = _read_json(directory / "status.json", {}) or {}
+            if ended.get("status") not in (None, "completed") and not ended.get("maxSeconds"):
+                (directory / "video").unlink(missing_ok=True)
+                give_back(job_id)
             # A concurrent delete may have removed it during the wait.
             shutil.rmtree(directory, ignore_errors=True)
             # Its tiles and test frames in a training run in progress (named by
@@ -3074,13 +3110,14 @@ def retry_job(job_id: str):
         if active is not None:
             raise HTTPException(409, "Another video is being analysed. Try again when it finishes.")
         if not (directory / "video").is_file() or expired(status) or not status.get("video"):
+            give_back(job_id)
             raise HTTPException(409, "No complete upload is available. Upload the video again.")
         # A graceful shutdown (redeploy) or a GPU refusal before any compute is not
         # a failed attempt. Crashes still count: a video that kills the worker must
         # not crash-loop it at our expense.
         free = not_an_attempt(status)
         if status.get("attempts", 1) >= 3 and not free:
-            billing.return_credit(ROOT, job_id)  # a match the worker died on three times
+            give_back(job_id)  # a match the worker died on three times
             raise HTTPException(409, "This video has stopped three times. Upload it again, or test a shorter section first.")
         check_daily_budget()
         if _gpu_only(status):
@@ -3228,6 +3265,6 @@ def rerun_job(job_id: str, request: Request):
             cancellations.pop(new_id, None)
             shutil.rmtree(directory, ignore_errors=True)
             refund_start(status.get("countedAt"))
-            billing.return_credit(ROOT, new_id)
+            give_back(new_id)
             raise
         return public(status)

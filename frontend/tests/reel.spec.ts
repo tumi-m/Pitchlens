@@ -74,3 +74,13 @@ test("a file that is not a video says so", async ({ page }) => {
   await expect(page.getByRole("alert").filter({ hasText: "cannot play this video" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Goal", exact: true })).toBeDisabled();
 });
+
+test("choosing another video while one plays leaves a working play button", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await page.getByLabel("Match video").setInputFiles({ name: "second.mp4", mimeType: "video/mp4", buffer: fs.readFileSync(VIDEO) });
+  await expect(page.getByRole("button", { name: "Goal", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(() => page.locator("video").first().evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.2);
+});
