@@ -272,3 +272,19 @@ test("a poster to save once there is a goal, and a shorter reel without replays"
   await expect(made).toBeVisible({ timeout: 45_000 });
   await expect.poll(() => made.evaluate((v: HTMLVideoElement) => v.duration)).toBeCloseTo(18.6, 0);
 });
+
+test("goal minutes count from the kick-off, which comes back with the same file", async ({ page }) => {
+  await open(page);
+  // At the very start there is nothing to move.
+  await page.getByRole("button", { name: "Kick-off is here" }).click();
+  await expect(page.getByText(/already count from the start/)).toBeVisible();
+  await goTo(page, 12);
+  await page.getByRole("button", { name: "Kick-off is here" }).click();
+  await expect(page.getByRole("button", { name: "Kick-off at 0:12" })).toBeVisible();
+  await page.reload();
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await page.getByRole("button", { name: "Kick-off at 0:12" }).click();
+  await expect.poll(() => page.locator("video").first().evaluate((v: HTMLVideoElement) => v.currentTime)).toBeCloseTo(12, 0);
+  await page.getByRole("button", { name: "Clear" }).click();
+  await expect(page.getByRole("button", { name: "Kick-off is here" })).toBeVisible();
+});

@@ -1113,3 +1113,11 @@ test("the home page footer links the privacy page", async ({ page }) => {
   await expect(page).toHaveURL(/\/privacy$/);
   await expect(page.getByRole("heading", { name: "Privacy", exact: true })).toBeVisible();
 });
+
+test("with the analysis server offline the upload page says so and offers highlights", async ({ page }) => {
+  await page.route("**/api/vision/health", (r) => r.fulfill({ status: 503, json: { detail: "The analysis server is offline.", code: "server-offline", available: false, hosted: true } }));
+  await page.goto("/upload");
+  await expect(page.getByText("AI reports are offline right now.")).toBeVisible();
+  await page.getByRole("link", { name: "Make match highlights" }).click();
+  await expect(page).toHaveURL(/\/reel$/);
+});

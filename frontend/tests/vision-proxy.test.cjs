@@ -392,3 +392,22 @@ test('the owner team fix reads crops and relabels through the teams path, for th
   assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'fixture-access' }), s.route('teamsx'))).status, 404);
   assert.equal(s.calls.length, before);
 });
+
+test('an address with no running worker is "offline", never a missing match', async () => {
+  const railway = (message, status) => () => Response.json({ status: 'error', code: status, message, request_id: 'x' }, { status });
+  for (const [message, status] of [['Application not found', 404], ['Application failed to respond', 502]]) {
+    const s = setup({}, railway(message, status));
+    for (const [path, options] of [['health', {}], ['jobs', { owner: OWNER }], [`jobs/${ID}`, { owner: OWNER }]]) {
+      const response = await s.api.GET(s.request(options), s.at(path));
+      assert.equal(response.status, 503, path);
+      const body = await response.json();
+      assert.equal(body.code, 'server-offline');
+      assert.equal(body.available, false);
+    }
+  }
+  // The worker's own 404 is passed on, body and all.
+  const s = setup({}, () => Response.json({ detail: 'Job not found' }, { status: 404 }));
+  const missing = await s.api.GET(s.request({ owner: OWNER }), s.route());
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { detail: 'Job not found' });
+});

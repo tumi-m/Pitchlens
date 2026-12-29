@@ -1,11 +1,11 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Download, Film, Loader2, Pause, Play, Share2, Trash2 } from "lucide-react";
+import { Download, Film, Flag, Loader2, Pause, Play, Share2, Trash2 } from "lucide-react";
 import { clockTime, sizeLabel } from "@/lib/review/vision";
 import { ReelError, cutReel, measureSeconds, takesExtras, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
 import {
   CLIP_BEFORE, DEFAULT_COLOURS, KINDS, MAX_MOMENTS, byTime, clipsFor, finalScore, kindLabel, loadReel, reelFileName, reelKey, reelSeconds,
-  reelSummary, saveReel, shareSeconds,
+  minuteOf, reelSummary, saveReel, shareSeconds,
   type Moment, type MomentKind, type ReelMatch, type Side,
 } from "@/lib/reel/reel";
 import { Stripe } from "./Kit";
@@ -32,6 +32,7 @@ export function ReelMaker() {
   const [teams, setTeams] = useState<[string, string]>(DEFAULT_TEAMS);
   const [colours, setColours] = useState<[string, string]>(DEFAULT_COLOURS);
   const [moments, setMoments] = useState<Moment[]>([]);
+  const [kickOff, setKickOff] = useState(0);
   const [ticks, setTicks] = useState<[number, number]>([0, 0]);
   const [replays, setReplays] = useState(true);
   const [extras, setExtras] = useState(true);
@@ -48,7 +49,7 @@ export function ReelMaker() {
   );
   const ordered = useMemo(() => byTime(moments), [moments]);
   const clips = useMemo(() => clipsFor(moments, duration), [moments, duration]);
-  const match = useMemo<ReelMatch>(() => ({ teams: names, colours, moments: ordered }), [names, colours, ordered]);
+  const match = useMemo<ReelMatch>(() => ({ teams: names, colours, moments: ordered, kickOff }), [names, colours, ordered, kickOff]);
   const score = finalScore(moments);
   const originalBytes = file && duration ? (file.size / duration) * reelSeconds(clips) : 0;
   const hasGoal = score[0] + score[1] > 0;
@@ -63,8 +64,8 @@ export function ReelMaker() {
   useEffect(() => () => { if (reel) URL.revokeObjectURL(reel.url); }, [reel]);
   useEffect(() => () => building.current?.abort(), []);
   useEffect(() => {
-    if (file) setSaved(saveReel(reelKey(file), { teams, colours, moments }));
-  }, [file, teams, colours, moments]);
+    if (file) setSaved(saveReel(reelKey(file), { teams, colours, moments, kickOff }));
+  }, [file, teams, colours, moments, kickOff]);
 
   function choose(next: File | undefined) {
     if (!next) return;
@@ -78,6 +79,7 @@ export function ReelMaker() {
     setTeams(earlier?.teams ?? DEFAULT_TEAMS);
     setColours(earlier?.colours ?? DEFAULT_COLOURS);
     setMoments(earlier?.moments ?? []);
+    setKickOff(earlier?.kickOff ?? 0);
     setTicks([0, 0]);
     setExtras(true);
     setReel(null);
@@ -301,6 +303,31 @@ export function ReelMaker() {
             </button>
           ))}
         </div>
+        {/* Filming starts before the match does: goal minutes count from here. */}
+        <div className="flex items-center gap-2 text-sm">
+          {kickOff > 0 ? (
+            <>
+              <button className="flex items-center gap-2 min-h-11 px-2 text-left" onClick={() => seek(kickOff)}>
+                <Flag size={16} className="text-pitch-green shrink-0" />
+                <span>Kick-off at <span className="text-pitch-green tabular-nums">{clockTime(kickOff)}</span></span>
+              </button>
+              <button className="pitch-button-ghost min-h-11 px-3" onClick={() => setKickOff(0)}>Clear</button>
+            </>
+          ) : (
+            <button
+              className="pitch-button-ghost min-h-11 px-2"
+              disabled={!duration}
+              onClick={() => {
+                const t = Math.floor(player.current?.currentTime ?? now);
+                if (t < 1) return setStatus("Goal minutes already count from the start. Go to the kick-off, then tap this.");
+                setKickOff(t);
+                setStatus("Goal minutes now count from the kick-off.");
+              }}
+            >
+              <Flag size={16} /> Kick-off is here
+            </button>
+          )}
+        </div>
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <p role="status" className="text-sm text-pitch-green min-h-5">{status}</p>
           <p className="hidden lg:block text-xs text-pitch-muted">
@@ -331,7 +358,7 @@ export function ReelMaker() {
                 <Stripe colour={colours[m.side]} className="w-1 h-9 rounded-sm" />
                 <button className="min-h-11 text-left text-sm shrink-0 w-28" onClick={() => seek(m.t - CLIP_BEFORE)}>
                   <span className="block font-medium">{kindLabel(m.kind)} <span className="text-pitch-green tabular-nums">{clockTime(m.t)}</span></span>
-                  <span className="block text-xs text-pitch-muted truncate">{names[m.side]}</span>
+                  <span className="block text-xs text-pitch-muted truncate">{minuteOf(m.t, kickOff)} {names[m.side]}</span>
                 </button>
                 <input
                   className="pitch-input flex-1 min-w-0 py-2 px-3"
