@@ -102,7 +102,8 @@ def test_the_gpu_function_runs_without_worker_only_packages(tmp_path):
         cwd=BACKEND, env=env, capture_output=True, text=True, timeout=600,
     )
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-4000:]
-    assert done.stdout.startswith(("result ", "detected "))
+    # The last line: ultralytics may print a settings warning before it.
+    assert done.stdout.strip().splitlines()[-1].startswith(("result ", "detected "))
 
 
 PINNED = ("torch", "torchvision", "opencv", "onnxruntime", "ultralytics", "numpy", "scipy", "scikit-learn")
