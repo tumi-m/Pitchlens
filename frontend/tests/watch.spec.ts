@@ -282,3 +282,14 @@ test("a moment without a team counts once its team is tapped, not before", async
   await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
   await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
 });
+
+test("a goal nobody noticed is found through the kick-off after it", async ({ page }) => {
+  await ai(page, {
+    stretch: { events: [{ t: 2, kind: "kick_off", team: "A", note: "" }, { t: 300, kind: "kick_off", team: "A", note: "" }], ball: [] },
+    look: (hint) => (hint.includes("a kick-off was seen at 300 s") ? { what: "goal", t: 262, team: "B", sure: true } : { what: "nothing", t: 0, team: "A", sure: true }),
+  });
+  await start(page, undefined, LONG);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
+  await expect(page.getByRole("button", { name: /^Goal 4:22/ })).toBeVisible();
+});

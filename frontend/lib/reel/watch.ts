@@ -312,6 +312,7 @@ export async function watchMatch(
       });
     // What a look finds can show that a goal was missed, and then that is looked for too.
     let next = candidates(events, await loud.catch(() => []), looksFor(duration));
+    if (!next.length) next = searches([], kickOffs);
     for (let pass = 0; pass < 4 && next.length; pass++) {
       looks.push(...next);
       const looking = () => progress(0.7 + (0.3 * looks.filter(said).length) / looks.length, pass ? "Looking for goals that were missed" : "Looking again at the big moments");
