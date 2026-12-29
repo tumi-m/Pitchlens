@@ -9,8 +9,9 @@ export type Kits = [string, string];
 /** One stretch of the match, watched at a picture every few seconds. */
 export type Stretch = { events: Seen[]; ball: Spell[] };
 /** One moment, looked at again closely. `team` is the attacking side, or the side awarded a goal.
- *  `off` is how far from the middle of the look it happened: pictures are sparse out there, so its time is rough. */
-export type Verdict = { what: "goal" | "earlier_goal" | "shot" | "save" | "nothing"; t: number; team: Side; sure: boolean; off?: number };
+ *  `off` is how far from the middle of the look it happened: pictures are sparse out there, so its time is rough.
+ *  `after`: the goal itself was not seen, only that there was one some time before `t`. */
+export type Verdict = { what: "goal" | "earlier_goal" | "shot" | "save" | "nothing"; t: number; team: Side; sure: boolean; off?: number; after?: boolean };
 
 /** What stays with the match. Goals, shots and saves are not here: they are counted from the
  *  moments, so correcting a moment corrects the numbers. */
@@ -23,8 +24,10 @@ export type Watched = {
   seen: number;
   /** Stretches it never got to see, in seconds. */
   missed?: [number, number][];
-  /** When the AI's own moments were, so that watching the rest later does not bring back what a person removed. */
-  told?: number[];
+  /** Moments the AI could not look at closely. A possible goal among them is a question on the page meanwhile. */
+  unlooked?: { t: number; goal: boolean }[];
+  /** The AI's own moments as it put them on the page, to tell what a person has changed since. */
+  told?: Moment[];
 };
 
 const other = (side: Side) => (1 - side) as Side;
@@ -39,9 +42,12 @@ export function once(events: Seen[], apart = 15): Seen[] {
 }
 
 /** `goal`: it may be one, so it is never left out. `spread`: nobody knows quite when, so the pictures are spread out. */
-export type Candidate = { t: number; note: string; goal?: boolean; spread?: boolean };
-/** From a goal to its kick-off, at most. Where it is looked for, seconds before the kick-off. */
-export const BEFORE_RESTART = 45;
+export type Candidate = { t: number; note: string; team?: Side; goal?: boolean; spread?: boolean };
+/** How far back a goal is looked for, in seconds before what gave it away. */
+export const LOOK_BACK = 45;
+
+/** `n` of these, evenly over the list. */
+const evenly = <T>(list: T[], n: number) => (n >= list.length ? list : list.filter((_, i) => Math.floor((i * n) / list.length) !== Math.floor(((i - 1) * n) / list.length)));
 
 /**
  * Moments worth a second, closer look, in match order. Whatever may be a goal is always in, then shots
@@ -49,26 +55,17 @@ export const BEFORE_RESTART = 45;
  */
 export function candidates(events: Seen[], loud: number[], { most, fill }: { most: number; fill: number }): Candidate[] {
   const of = (...kinds: Seen["kind"][]) =>
-    events.filter((e) => kinds.includes(e.kind)).sort((a, b) => a.t - b.t).map((e): Candidate => ({ t: e.t, note: `${e.kind}: ${e.note}` }));
-  const goals = events.filter((e) => e.kind === "goal").map((e) => e.t);
-  const kicks = events.filter((e) => e.kind === "kick_off").map((e) => e.t).sort((a, b) => a - b);
-  // A kick-off in the middle of a half means a goal since the one before it, even if nobody saw it go in.
-  const restarts = kicks
-    .filter((k, i) => k > 60 && !kicks.slice(0, i).some((before) => k - before < 15))
-    .filter((k) => {
-      const since = Math.max(-1, ...kicks.filter((before) => before <= k - 15));
-      return !goals.some((g) => g > since && g < k && k - g < 120);
-    })
-    .map((k): Candidate => ({ t: Math.max(0, k - BEFORE_RESTART / 2), goal: true, spread: true, note: `a kick-off was seen at ${Math.round(k)} s, so there may be a goal shortly before it` }));
+    events.filter((e) => kinds.includes(e.kind)).sort((a, b) => a.t - b.t).map((e): Candidate => ({ t: e.t, team: e.team, note: `${e.kind}: ${e.note}` }));
   // Much happens in the seconds after a corner, and it can fall between two pictures.
   const corners = events.filter((e) => e.kind === "corner").map((e): Candidate => ({ t: e.t + 4, note: `a corner was taken at about ${Math.round(e.t)} s; see what came of it` }));
   const noise = loud.map((t): Candidate => ({ t, note: "people shouted here" }));
   const picked: Candidate[] = [];
   const add = (list: Candidate[], most: number) => {
-    for (const c of list) if (picked.length < most && !picked.some((p) => !p.spread && near(p.t, c.t, 10))) picked.push(c);
+    const fresh: Candidate[] = [];
+    for (const c of list) if (![...picked, ...fresh].some((p) => near(p.t, c.t, 10))) fresh.push(c);
+    picked.push(...evenly(fresh, Math.max(0, most - picked.length)));
   };
   add([...of("goal"), ...of("penalty")].map((c) => ({ ...c, goal: true })), Infinity);
-  add(restarts, Infinity);
   add([...of("save"), ...of("shot")], most);
   add([...corners, ...noise], Math.min(most, fill));
   return picked.sort((a, b) => a.t - b.t);
@@ -80,23 +77,45 @@ const GOALS_APART = 25;
 const WALK_BACK = 90;
 /** Further from the middle of a look than this, its pictures are too sparse to say when. */
 const ROUGH = 5;
+const restarted = (kickOffs: number[], a: number, b: number) => kickOffs.some((k) => k > Math.min(a, b) + 2 && k <= Math.max(a, b));
+/** Whether what was seen at `after` can be the celebration of the goal at `goal`. */
+const follows = (kickOffs: number[], goal: number, after: number, slack = 8) => goal > after - WALK_BACK && goal < after + slack && !restarted(kickOffs, goal, after);
+
+/**
+ * Goals that must be there though no look has shown them: something gave them away, a celebration or a
+ * kick-off in the middle of a half. Says where to look for each.
+ */
+export function searches(verdicts: Verdict[], kickOffs: number[]): Candidate[] {
+  const goals = verdicts.filter((v) => v.what === "goal").map((v) => v.t);
+  const traces = verdicts.filter((v) => v.what === "earlier_goal" && v.t > 5 && !goals.some((g) => follows(kickOffs, g, v.t)));
+  const kicks = [...kickOffs].sort((a, b) => a - b);
+  const restarts = kicks.filter((k, i) => {
+    if (k <= 60 || kicks.slice(0, i).some((before) => k - before < 15)) return false;
+    const since = Math.max(-1, ...kicks.filter((before) => before <= k - 15));
+    return !goals.some((g) => g > since && g < k && k - g < 120) && !traces.some((e) => e.t > since && e.t <= k);
+  });
+  const before = (t: number, team: Side | undefined, sign: string): Candidate =>
+    ({ t: Math.max(0, t - LOOK_BACK / 2), team, goal: true, spread: true, note: `${sign} at ${Math.round(t)} s, so there may be a goal shortly before it` });
+  return [
+    ...traces.map((v) => before(v.t, v.team, "players were celebrating or walking back")),
+    ...restarts.map((k) => before(k, undefined, "a kick-off was seen")),
+  ];
+}
 
 /** Verdicts as moments. A goal the AI is not sure of is left for a person: the score must not rest on a guess. */
 export function momentsFrom(verdicts: Verdict[], kickOffs: number[], id: () => string): Moment[] {
-  const restarted = (a: number, b: number) => kickOffs.some((k) => k > Math.min(a, b) + 2 && k <= Math.max(a, b));
   const rough = (v: Verdict) => (v.off ?? 0) > ROUGH;
-  const best = (list: Verdict[]) => [...list].sort((a, b) => Number(b.sure) - Number(a.sure) || (a.off ?? 0) - (b.off ?? 0));
+  const best = (what: Verdict["what"]) => verdicts.filter((v) => v.what === what).sort((a, b) => Number(b.sure) - Number(a.sure) || (a.off ?? 0) - (b.off ?? 0));
   const kept: Verdict[] = [];
-  for (const g of best(verdicts.filter((v) => v.what === "goal"))) {
-    const close = kept.filter((k) => near(k.t, g.t, GOALS_APART) && !restarted(k.t, g.t));
+  for (const g of best("goal")) {
+    const close = kept.filter((k) => near(k.t, g.t, GOALS_APART) && !restarted(kickOffs, k.t, g.t));
     if (kept.some((k) => near(k.t, g.t, 8)) || close.some((k) => rough(k) || rough(g))) continue; // one goal, seen from two looks
     kept.push(close.length ? { ...g, sure: false } : g);
   }
-  // Only its aftermath was seen: news if no goal is known that it can belong to.
-  for (const e of best(verdicts.filter((v) => v.what === "earlier_goal")))
-    if (!kept.some((k) => k.t > e.t - WALK_BACK && k.t < e.t + 8 && !restarted(k.t, e.t))) kept.push({ ...e, what: "goal", sure: false });
-  for (const v of [...best(verdicts.filter((v) => v.what === "save")), ...best(verdicts.filter((v) => v.what === "shot"))])
-    if (!kept.some((k) => near(k.t, v.t, 8))) kept.push(v);
+  // Only its aftermath was seen: news if no goal is known that it can belong to. The first sign lies closest to the goal.
+  for (const e of best("earlier_goal").sort((a, b) => a.t - b.t))
+    if (!kept.some((k) => follows(kickOffs, k.t, e.t))) kept.push({ ...e, what: "goal", sure: false, after: true });
+  for (const v of [...best("save"), ...best("shot")]) if (!kept.some((k) => near(k.t, v.t, 8))) kept.push(v);
   return kept
     .sort((a, b) => a.t - b.t)
     .map((v) => ({
@@ -106,17 +125,57 @@ export function momentsFrom(verdicts: Verdict[], kickOffs: number[], id: () => s
       kind: v.what === "goal" ? (v.sure ? "goal" : "found") : v.what === "save" ? "save" : "chance",
       // A save belongs to the goalkeeper's team.
       side: v.what === "save" ? other(v.team) : v.team,
+      ...(v.after && { after: true }),
     }));
+}
+
+/** Kicks in a penalty shoot-out are worth showing but never count: three penalties in a row, with no kick-off after any. */
+export function outsideShootOut(moments: Moment[], events: Seen[]): Moment[] {
+  const at = (kind: Seen["kind"]) => events.filter((e) => e.kind === kind).map((e) => e.t).sort((a, b) => a - b);
+  const kickOffs = at("kick_off");
+  const runs: number[][] = [];
+  for (const t of at("penalty")) {
+    const run = runs[runs.length - 1];
+    const last = run?.[run.length - 1];
+    if (run && t - last < WALK_BACK && !restarted(kickOffs, last, t)) run.push(t);
+    else runs.push([t]);
+  }
+  const during = (t: number) => runs.some((run) => run.length > 2 && t > run[0] - 10 && t < run[run.length - 1] + 15);
+  return moments.map((m) => (during(m.t) ? { ...m, kind: "kept", side: 0, after: undefined } : m));
 }
 
 /** People tap after they have seen it, and later still at 4×: a tag belongs to what happened just before it. */
 const TAPPED_AFTER = 15;
-/** What the AI found that a person has not already tagged. Where they said "chance" and it saw a goal, it asks. */
-export function newMoments(mine: Moment[], found: Moment[]): Moment[] {
+
+/**
+ * Puts what the AI found among what is on the page. What a person tagged, answered, changed or removed
+ * stands; the AI's own moments and open questions (`told`, from an earlier watch) give way to the new ones.
+ */
+export function merge(now: Moment[], told: Moment[], found: Moment[], kickOffs: number[], most = Infinity): { moments: Moment[]; told: Moment[] } {
+  const touched = (m: Moment) => {
+    const as = told.find((x) => x.id === m.id);
+    return !as || as.kind !== m.kind || as.side !== m.side || !!m.player;
+  };
+  const theirs = now.filter((m) => m.kind !== "found" && touched(m));
+  // A person has dealt with these: they do not come back.
+  const settled = told.filter((x) => theirs.some((m) => m.id === x.id) || !now.some((m) => m.id === x.id));
+  let fresh = found.filter((f) => !settled.some((x) => near(x.t, f.t, 8)));
+  const mine = theirs
+    .map((m) => {
+      // A person said "goal" to its celebration, and here is the goal itself: one goal, at the right time.
+      const itself = m.after && m.kind === "goal" && fresh.find((f) => (f.kind === "goal" || f.kind === "found") && !f.after && follows(kickOffs, f.t, m.t));
+      if (!itself) return m;
+      fresh = fresh.filter((f) => f !== itself);
+      return { ...m, t: itself.t, after: undefined };
+    });
   const said = (f: Moment, ...kinds: Moment["kind"][]) => mine.some((m) => kinds.includes(m.kind) && m.t >= f.t - 5 && m.t <= f.t + TAPPED_AFTER);
-  return found
+  const placed = fresh
     .filter((f) => !said(f, "goal") && (f.kind === "goal" || !said(f, "chance", "save", "kept")))
-    .map((f) => (f.kind === "goal" && said(f, "chance", "save") ? { ...f, kind: "found" } : f));
+    .filter((f) => !f.after || !mine.some((m) => m.kind === "goal" && follows(kickOffs, m.t, f.t, TAPPED_AFTER)))
+    // They said "chance" and it saw a goal: that is worth asking about.
+    .map((f): Moment => (f.kind === "goal" && said(f, "chance", "save") ? { ...f, kind: "found" } : f))
+    .slice(0, Math.max(0, most - mine.length));
+  return { moments: [...mine, ...placed], told: [...settled, ...placed] };
 }
 
 /** Where goal minutes count from: the first kick-off, unless the match was clearly under way before it. */

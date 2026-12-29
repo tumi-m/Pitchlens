@@ -12,6 +12,8 @@ export type Moment = {
   /** Seconds into the video. */
   t: number;
   player: string;
+  /** Only the celebration or the walk back was seen: the goal itself lies some time before `t`. */
+  after?: boolean;
 };
 /** `colours` are the two kits, as #rrggbb. `kickOff`: seconds into the video when play starts (left out: 0).
  *  `partial`: some of the match was never seen, so there may be goals nobody knows of. */
@@ -57,6 +59,8 @@ export const scoreKnown = ({ moments, partial }: Pick<ReelMatch, "moments" | "pa
 
 /** People tag just after they see it: most of a clip is the build-up. */
 export const CLIP_BEFORE = 9;
+/** Where only the celebration was seen, the goal was a while before it. */
+export const CLIP_BEFORE_AFTERMATH = 30;
 export const CLIP_AFTER = 5;
 export const MAX_MOMENTS = 100;
 
@@ -68,7 +72,7 @@ export const byTime = (moments: Moment[]) => [...moments].sort((a, b) => a.t - b
 export function clipsFor(moments: Moment[], duration: number): Clip[] {
   const clips: Clip[] = [];
   for (const moment of byTime(moments)) {
-    const from = Math.max(0, moment.t - CLIP_BEFORE);
+    const from = Math.max(0, moment.t - (moment.after ? CLIP_BEFORE_AFTERMATH : CLIP_BEFORE));
     const to = Math.min(duration, moment.t + CLIP_AFTER);
     if (to - from < 0.5) continue;
     const last = clips[clips.length - 1];
@@ -93,7 +97,7 @@ export type Replay = { from: number; to: number; goal: Moment };
 
 /** The stretch shown again slowly after a clip: around its last goal, or null without one. */
 export function replayFor(clip: Clip): Replay | null {
-  const goal = byTime(clip.moments).filter((m) => m.kind === "goal").pop();
+  const goal = byTime(clip.moments).filter((m) => m.kind === "goal" && !m.after).pop(); // nobody knows when that one went in
   if (!goal) return null;
   const from = Math.max(clip.from, goal.t - REPLAY_BEFORE);
   const to = Math.min(clip.to, goal.t + REPLAY_AFTER);
@@ -221,7 +225,10 @@ function readAll(): Saved {
 function goodWatched(saved: unknown): Watched | undefined {
   const w = saved as Watched | null | undefined;
   const pair = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isFinite(n) && n >= 0);
-  return w && pair(w.ball) && pair(w.corners) && pair(w.freeKicks) && Number.isFinite(w.seen) ? w : undefined;
+  const list = <T>(x: T[] | undefined) => (Array.isArray(x) ? x.filter(Boolean) : []);
+  return w && pair(w.ball) && pair(w.corners) && pair(w.freeKicks) && Number.isFinite(w.seen)
+    ? { ...w, missed: list(w.missed), unlooked: list(w.unlooked), told: list(w.told) }
+    : undefined;
 }
 
 export function loadReel(key: string): ReelMatch | null {

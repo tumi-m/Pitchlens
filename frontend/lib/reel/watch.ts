@@ -1,6 +1,6 @@
 import { DEFAULT_COLOURS, KIT_COLOURS, type Moment } from "./reel";
 import {
-  BEFORE_RESTART, candidates, matchStart, momentsFrom, once, summarise,
+  LOOK_BACK, candidates, matchStart, momentsFrom, once, outsideShootOut, searches, summarise,
   type Candidate, type Kits, type Seen, type Spell, type Stretch, type Verdict, type Watched,
 } from "./watched";
 
@@ -19,18 +19,18 @@ const CLOSE = 1120;
 /** The server takes 4.4 MB; a phone's pictures vary. */
 const BYTES_PER_CALL = 3.8 * 1024 * 1024;
 const AT_ONCE = 4;
-/** Closer looks cost the most, but one left out is a shot missed: a longer match gets more. */
+/** Closer looks cost the most, but one left out is a shot missed: `most` is one every 25 seconds, more than matches have. */
 const looksFor = (duration: number) => ({
-  most: Math.min(100, Math.max(24, Math.round(duration / 45))),
+  most: Math.min(160, Math.max(24, Math.round(duration / 25))),
   fill: Math.min(50, Math.max(12, Math.round(duration / 100))),
 });
 /** Around a moment: closely while it happens, then what it led to. */
 const LOOK = [-5, -4, -3, -2.25, -1.5, -0.75, 0, 0.75, 1.5, 2.25, 3, 4, 5, 6.5, 8, 12, 20, 30, 45];
 /** Evenly, where nobody knows when it happened. */
-const SPREAD = LOOK.map((_, i) => (i / (LOOK.length - 1) - 0.5) * (BEFORE_RESTART + 2));
+const SPREAD = LOOK.map((_, i) => (i / (LOOK.length - 1) - 0.5) * (LOOK_BACK + 2));
 
 export class WatchError extends Error {
-  constructor(message: string, readonly code: "access" | "off" | "full" | "other" = "other") {
+  constructor(message: string, readonly code: "access" | "off" | "full" | "unusable" | "other" = "other") {
     super(message);
   }
 }
@@ -39,7 +39,8 @@ type Picture = { t: number; jpeg: Blob };
 type TeamKits = { football: boolean; a: { kit: string; colour: string }; b: { kit: string; colour: string } };
 type Said<T> = Omit<T, "team"> & { team: string };
 export type KitsSeen = { kits: Kits; colours: [string, string] };
-export type WatchResult = KitsSeen & { watched: Watched; moments: Moment[]; kickOff: number };
+/** `refused`: why the AI stopped answering, when part of the match is left. */
+export type WatchResult = KitsSeen & { watched: Watched; moments: Moment[]; kickOff: number; kickOffs: number[]; refused: WatchError | null };
 
 // ------------------------------------------------------------ answers so far
 // Every answer costs money. They are kept, so that after a lost connection, a
@@ -54,21 +55,32 @@ export type Paid = {
   flipped?: boolean;
 };
 const STORE = "pitchlens-watching";
-/** Of the latest video, also where the browser refuses to save. */
-let latest: Paid | null = null;
+/** The latest videos: many matches are filmed as two files. */
+const KEEP = 3;
+/** Also where the browser refuses to save. */
+const open = new Map<string, Paid>();
 
-export function paidFor(key: string, colours: [string, string]): Paid {
-  if (latest?.key === key) return latest;
+function saved(): Paid[] {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORE) || "null") as Paid | null;
-    if (saved?.key === key && Array.isArray(saved.colours) && saved.answers && typeof saved.answers === "object") return (latest = saved);
-  } catch {}
-  return (latest = { key, colours, answers: {} });
+    const all = JSON.parse(localStorage.getItem(STORE) || "[]");
+    return Array.isArray(all) ? all.filter((p) => p && typeof p.key === "string" && Array.isArray(p.colours) && p.answers && typeof p.answers === "object") : [];
+  } catch {
+    return [];
+  }
+}
+export function paidFor(key: string, colours: [string, string]): Paid {
+  const paid = open.get(key) ?? saved().find((p) => p.key === key) ?? { key, colours, answers: {} };
+  open.set(key, paid);
+  return paid;
 }
 export function keepPaid(paid: Paid) {
-  try {
-    localStorage.setItem(STORE, JSON.stringify(paid));
-  } catch {}
+  const others = saved().filter((p) => p.key !== paid.key).slice(0, KEEP - 1);
+  for (;;)
+    try {
+      return localStorage.setItem(STORE, JSON.stringify([paid, ...others]));
+    } catch {
+      if (!others.pop()) return;
+    }
 }
 
 /** Roughly what leaves the device, for the sentence beside the button. */
@@ -100,6 +112,8 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
       if (answer.ok && body) return body as T;
       failure = typeof body?.detail === "string" ? body.detail : "The AI could not be reached.";
       if (["access", "off", "full"].includes(body?.code)) throw new WatchError(failure, body.code);
+      // The AI answered, but not with anything useful. That costs money each time: once more, then never again.
+      if (body?.code === "unusable" && (attempt || answer.status < 500)) throw new WatchError(failure, "unusable");
       if (answer.status < 500 && answer.status !== 429) throw new WatchError(failure);
     } catch (e) {
       if (signal.aborted || e instanceof WatchError) throw e;
@@ -171,21 +185,22 @@ export async function watchMatch(
       return pictures;
     }
 
-    onProgress?.(0, "Learning the two kits");
-    const nameOf = (hex: string) => KIT_COLOURS.find((k) => k.hex === hex)?.name;
-    const set = paid.colours.some((c, i) => c !== DEFAULT_COLOURS[i]) && paid.colours.every(nameOf);
+    let shown = 0;
+    const progress = (fraction: number, doing: string) => onProgress?.((shown = Math.max(shown, fraction)), doing);
+    progress(0, "Learning the two kits");
+    // A colour someone picked says which team is which. The other one may still be the page's own guess.
+    const picked = paid.colours.map((c, i) => (c === DEFAULT_COLOURS[i] ? undefined : KIT_COLOURS.find((k) => k.hex === c)?.name));
     let teams = paid.answers.kits as TeamKits | undefined;
     if (!teams) {
       const spread = Array.from({ length: 8 }, (_, i) => duration * (0.12 + i * 0.1));
-      teams = await ask<TeamKits>("kits", await cut(close, spread, 0.75), ["", ""],
-        set ? `Team A should be the team in ${nameOf(paid.colours[0])}, team B the team in ${nameOf(paid.colours[1])}.` : "", code, stop.signal);
+      const hint = picked.map((name, i) => (name ? `Team ${"AB"[i]} should be the team in ${name}.` : "")).join(" ").trim();
+      teams = await ask<TeamKits>("kits", await cut(close, spread, 0.75), ["", ""], hint, code, stop.signal);
       if (!teams.football) throw new WatchError("The AI could not see a football match in this video.");
-      if (set && teams.a.colour === nameOf(paid.colours[1]) && teams.b.colour === nameOf(paid.colours[0])) teams = { ...teams, a: teams.b, b: teams.a };
       remember("kits", teams);
     }
     const kits: Kits = [teams.a.kit.slice(0, 120), teams.b.kit.slice(0, 120)];
-    const hex = (name: string, i: 0 | 1) => KIT_COLOURS.find((k) => k.name === name)?.hex ?? paid.colours[i];
-    const colours: [string, string] = set ? paid.colours : [hex(teams.a.colour, 0), hex(teams.b.colour, 1)];
+    const hex = (name: string, i: 0 | 1) => KIT_COLOURS.find((k) => k.name === name)?.hex ?? DEFAULT_COLOURS[i];
+    const colours: [string, string] = [hex(teams.a.colour, 0), hex(teams.b.colour, 1)];
     const side = (team: string) => (team === "B" ? 1 : 0) as 0 | 1;
     options.onKits?.({ kits, colours });
 
@@ -193,31 +208,43 @@ export async function watchMatch(
     const running = new Set<Promise<void>>();
     /** Why the AI will answer nothing more. What it has said so far still counts. */
     let refused: WatchError | null = null;
-    /** Pictures that cannot be cut, or an answer that does not come, leave a gap; they never end the watching. */
-    const attempt = async (sink: typeof wide, times: number[], job: (pictures: Picture[]) => Promise<void>, failed?: () => void) => {
-      while (running.size >= AT_ONCE) await Promise.race(running);
-      const lost = (e: unknown) => {
-        if (signal?.aborted) return;
-        if (e instanceof WatchError && e.code !== "other") {
-          refused ??= e;
-          stop.abort(e);
-        }
-        failed?.();
-      };
-      if (refused) return lost(refused);
-      let pictures: Picture[];
-      try {
-        pictures = await cut(sink, times, 0.72);
-      } catch (e) {
-        return lost(e);
+    /** Questions it has no useful answer to. */
+    const hopeless = new Set<unknown>();
+    const lost = (item: unknown, e: unknown) => {
+      if (signal?.aborted || !(e instanceof WatchError)) return;
+      if (e.code === "unusable") hopeless.add(item);
+      else if (e.code !== "other") {
+        refused ??= e;
+        stop.abort(e);
       }
-      if (!pictures.length) return lost(null);
-      const p: Promise<void> = job(pictures).catch(lost).finally(() => running.delete(p));
-      running.add(p);
     };
     const settle = async () => {
       await Promise.all(running);
       signal?.throwIfAborted();
+    };
+    /**
+     * Cuts the pictures for each item and asks about them. Nothing that goes wrong with one ends the
+     * watching: it is tried again after the others, because a phone's signal comes back.
+     */
+    const askAll = async <T>(items: T[], done: (item: T) => boolean, how: { sink: typeof wide; times: (item: T) => number[]; ask: (item: T, pictures: Picture[]) => Promise<void> }) => {
+      for (let round = 0; round < 3; round++) {
+        const left = items.filter((item) => !done(item) && !hopeless.has(item));
+        if (!left.length || refused) return;
+        if (round) {
+          progress(shown, "Trying the missing parts again");
+          await wait(5000 * round, stop.signal).then(() => online(stop.signal)).catch(() => signal?.throwIfAborted());
+        }
+        for (const item of left) {
+          while (running.size >= AT_ONCE) await Promise.race(running);
+          if (refused) break;
+          const pictures = await cut(how.sink, how.times(item), 0.72).catch((e) => lost(item, e));
+          signal?.throwIfAborted();
+          if (!pictures?.length) continue;
+          const p: Promise<void> = how.ask(item, pictures).catch((e) => lost(item, e)).finally(() => running.delete(p));
+          running.add(p);
+        }
+        await settle();
+      }
     };
 
     // Whole pictures stored in the file open far faster than the ones in between.
@@ -233,36 +260,28 @@ export async function watchMatch(
     for (let i = 0; i < times.length; i += PER_CALL) parts.push(times.slice(i, i + PER_CALL));
     const nameFor = (part: number[]) => `stretch ${part[0].toFixed(1)}-${part[part.length - 1].toFixed(1)}`;
     const answered = (part: number[]) => paid.answers[nameFor(part)] as Stretch[] | undefined;
-    const progress = () => onProgress?.(0.03 + (0.67 * parts.filter(answered).length) / parts.length, "Watching the match");
-    progress();
-    // What fails is asked again after the rest: a phone's signal comes back.
-    for (let round = 0; round < 3 && !refused; round++) {
-      const left = parts.filter((p) => !answered(p));
-      if (!left.length) break;
-      if (round) {
-        onProgress?.(0.03 + (0.67 * (parts.length - left.length)) / parts.length, "Trying the missing parts again");
-        await wait(5000 * round, stop.signal).catch(() => signal?.throwIfAborted());
-        await online(stop.signal).catch(() => signal?.throwIfAborted());
-      }
-      for (const part of left)
-        await attempt(wide, part, async (pictures) => {
-          const heavy = pictures.reduce((sum, p) => sum + p.jpeg.size, 0) > BYTES_PER_CALL;
-          const half = Math.ceil(pictures.length / 2);
-          const said: Stretch[] = [];
-          for (const some of heavy ? [pictures.slice(0, half), pictures.slice(half)] : [pictures]) {
-            const [from, to] = [some[0].t, some[some.length - 1].t];
-            const { events, ball } = await ask<{ events: Said<Seen>[]; ball: Said<Spell>[] }>("stretch", some, kits, "", code, stop.signal);
-            const inside = (t: number) => Math.min(to, Math.max(from, t));
-            said.push({
-              events: events.filter((e) => e.t >= from - 1 && e.t <= to + 1).map((e) => ({ ...e, t: inside(e.t), team: side(e.team) })),
-              ball: ball.map((b) => ({ from: inside(b.from), to: inside(b.to), team: side(b.team) })),
-            });
-          }
-          remember(nameFor(part), said);
-          progress();
-        });
-      await settle();
-    }
+    const watching = () => progress(0.03 + (0.67 * parts.filter(answered).length) / parts.length, "Watching the match");
+    watching();
+    await askAll(parts, (part) => !!answered(part), {
+      sink: wide,
+      times: (part) => part,
+      ask: async (part, pictures) => {
+        const heavy = pictures.reduce((sum, p) => sum + p.jpeg.size, 0) > BYTES_PER_CALL;
+        const half = Math.ceil(pictures.length / 2);
+        const said: Stretch[] = [];
+        for (const some of heavy ? [pictures.slice(0, half), pictures.slice(half)] : [pictures]) {
+          const [from, to] = [some[0].t, some[some.length - 1].t];
+          const { events, ball } = await ask<{ events: Said<Seen>[]; ball: Said<Spell>[] }>("stretch", some, kits, "", code, stop.signal);
+          const inside = (t: number) => Math.min(to, Math.max(from, t));
+          said.push({
+            events: events.filter((e) => e.t >= from - 1 && e.t <= to + 1).map((e) => ({ ...e, t: inside(e.t), team: side(e.team) })),
+            ball: ball.map((b) => ({ from: inside(b.from), to: inside(b.to), team: side(b.team) })),
+          });
+        }
+        remember(nameFor(part), said);
+        watching();
+      },
+    });
     const gaps = parts.filter((p) => !answered(p));
     const seen = 1 - gaps.reduce((sum, p) => sum + p.length, 0) / times.length;
     if (seen < 0.5)
@@ -277,40 +296,45 @@ export async function watchMatch(
 
     const stretches = parts.flatMap((p) => answered(p) ?? []);
     const events = once(stretches.flatMap((s) => s.events));
-    const list = candidates(events, await loud.catch(() => []), looksFor(duration));
-    const verdicts: Verdict[] = [];
-    let looked = 0;
-    const next = () => onProgress?.(0.7 + (0.3 * ++looked) / list.length, "Looking again at the big moments");
-    const verdict = (c: Candidate, v: Said<Verdict>, first: number, last: number) => {
-      const t = v.what === "earlier_goal" ? first : Math.min(last, Math.max(first, v.t));
-      verdicts.push({ what: v.what, sure: v.sure, t, team: side(v.team), off: c.spread ? 0 : Math.abs(t - c.t) });
-      next();
-    };
-    for (const c of list) {
-      const question = `look ${c.t.toFixed(1)} ${c.note}`;
-      const around = (c.spread ? SPREAD : LOOK).map((d) => c.t + d).filter((t) => t >= 0 && t < duration);
-      const known = paid.answers[question] as Said<Verdict> | undefined;
-      if (known) verdict(c, known, around[0], around[around.length - 1]);
-      else
-        await attempt(close, around, async (pictures) => {
-          const v = await ask<Said<Verdict>>("look", pictures, kits, `${Math.round(c.t)} s, ${c.note}`, code, stop.signal);
-          remember(question, v);
-          verdict(c, v, pictures[0].t, pictures[pictures.length - 1].t);
-        }, () => {
-          // Possibly a goal nobody checked: a person decides, rather than it going missing.
-          if (c.goal) verdicts.push({ what: "goal", t: c.t, team: 0, sure: false });
-          next();
-        });
-    }
-    await settle();
     const kickOffs = events.filter((e) => e.kind === "kick_off").map((e) => e.t);
-    const moments = momentsFrom(verdicts, kickOffs, () => crypto.randomUUID());
+    const looks: Candidate[] = [];
+    const about = (c: Candidate) => `look ${c.t.toFixed(1)} ${c.note}`;
+    const around = (c: Candidate) => (c.spread ? SPREAD : LOOK).map((d) => c.t + d).filter((t) => t >= 0 && t < duration);
+    const said = (c: Candidate) => paid.answers[about(c)] as Said<Verdict> | undefined;
+    const verdicts = () =>
+      looks.flatMap((c): Verdict[] => {
+        const v = said(c);
+        // Possibly a goal nobody checked: a person decides, rather than it going missing.
+        if (!v) return c.goal ? [{ what: "goal", t: c.t, team: c.team ?? 0, sure: false, after: c.spread }] : [];
+        const times = around(c);
+        const t = v.what === "earlier_goal" ? times[0] : Math.min(times[times.length - 1], Math.max(times[0], v.t));
+        return [{ what: v.what, sure: v.sure, t, team: side(v.team), off: c.spread ? 0 : Math.abs(t - c.t) }];
+      });
+    // What a look finds can show that a goal was missed, and then that is looked for too.
+    let next = candidates(events, await loud.catch(() => []), looksFor(duration));
+    for (let pass = 0; pass < 4 && next.length; pass++) {
+      looks.push(...next);
+      const looking = () => progress(0.7 + (0.3 * looks.filter(said).length) / looks.length, pass ? "Looking for goals that were missed" : "Looking again at the big moments");
+      looking();
+      await askAll(next, (c) => !!said(c), {
+        sink: close,
+        times: around,
+        ask: async (c, pictures) => {
+          remember(about(c), await ask<Said<Verdict>>("look", pictures, kits, `${Math.round(c.t)} s, ${c.note}`, code, stop.signal));
+          looking();
+        },
+      });
+      next = searches(verdicts(), kickOffs).filter((c) => !looks.some((l) => l.spread && Math.abs(l.t - c.t) < 5));
+    }
+    const unlooked = looks.filter((c) => !said(c)).map((c) => ({ t: c.t, goal: !!c.goal }));
     return {
-      watched: { ...summarise(stretches, seen, missed), told: moments.map((m) => m.t) },
-      moments,
+      watched: { ...summarise(stretches, seen, missed), unlooked },
+      moments: outsideShootOut(momentsFrom(verdicts(), kickOffs, () => crypto.randomUUID()), events),
       kits,
       colours,
       kickOff: matchStart(stretches, duration),
+      kickOffs,
+      refused: missed.length || unlooked.length ? refused : null,
     };
   } finally {
     signal?.removeEventListener("abort", cancel);

@@ -4,13 +4,13 @@ import { ChevronDown, Download, Film, Flag, Loader2, Pause, Play, Share2 } from 
 import { ACCESS_CODE_CHARACTERS, cleanAccessCode, clockTime, setVisionAccessCode, sizeLabel, visionAccessCode } from "@/lib/review/vision";
 import { ReelError, cutReel, measureSeconds, takesExtras, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
 import {
-  CLIP_AFTER, CLIP_BEFORE, DEFAULT_COLOURS, KINDS, KIT_COLOURS, MAX_MOMENTS, byTime, clipsFor, finalScore, hasSide, kindLabel, loadReel, reelFileName, reelKey, reelSeconds,
+  CLIP_AFTER, CLIP_BEFORE, CLIP_BEFORE_AFTERMATH, DEFAULT_COLOURS, KINDS, KIT_COLOURS, MAX_MOMENTS, byTime, clipsFor, finalScore, hasSide, kindLabel, loadReel, reelFileName, reelKey, reelSeconds,
   reelSummary, saveReel, scoreKnown, shareSeconds,
   type Moment, type MomentKind, type ReelMatch, type Side,
 } from "@/lib/reel/reel";
 import { CannotListen, listenForMoments } from "@/lib/reel/listen";
 import { WatchError, keepPaid, megabytesToSend, paidFor, watchMatch, type KitsSeen, type WatchResult } from "@/lib/reel/watch";
-import { flip, newMoments, type Watched } from "@/lib/reel/watched";
+import { flip, merge, type Watched } from "@/lib/reel/watched";
 import { holdWakeLock } from "@/lib/wakeLock";
 import { Checker } from "./Checker";
 import { KitQuestion } from "./KitQuestion";
@@ -85,7 +85,9 @@ export function ReelMaker() {
   const ordered = useMemo(() => byTime(moments), [moments]);
   const clips = useMemo(() => clipsFor(moments, duration), [moments, duration]);
   const missed = watched?.missed ?? [];
-  const partial = missed.length > 0;
+  // A possible goal is settled once a person has answered it.
+  const unlooked = (watched?.unlooked ?? []).filter((u) => !u.goal || moments.some((m) => m.kind === "found" && Math.abs(m.t - u.t) < 1)).length;
+  const partial = missed.length > 0 || unlooked > 0;
   const match = useMemo<ReelMatch>(() => ({ teams: names, colours, moments: ordered, kickOff, partial }), [names, colours, ordered, kickOff, partial]);
   const score = finalScore(moments);
   const originalBytes = file && duration ? (file.size / duration) * reelSeconds(clips) : 0;
@@ -204,14 +206,13 @@ export function ReelMaker() {
    */
   function crossed(seen: [string, string]): boolean | null {
     if (turned.current !== null) return turned.current;
-    const picked = colours.some((c, i) => c !== DEFAULT_COLOURS[i]);
-    if (picked) {
-      const straight = colours[0] === seen[0] || colours[1] === seen[1];
-      const other = colours[0] === seen[1] || colours[1] === seen[0];
-      if (straight !== other) return other;
-    }
+    // One picked colour is enough. The other may still be the page's own, which says nothing.
+    const picked = ([0, 1] as const).filter((i) => colours[i] !== DEFAULT_COLOURS[i]);
+    const straight = picked.some((i) => colours[i] === seen[i]);
+    const other = picked.some((i) => colours[i] === seen[1 - i]);
+    if (straight !== other) return other;
     const typed = teams.some((t, i) => t.trim() && t.trim() !== DEFAULT_TEAMS[i]);
-    return picked || typed || moments.some(hasSide) ? null : false;
+    return picked.length || typed || moments.some(hasSide) ? null : false;
   }
   /** What to ask about: the team someone named. */
   const asked: Side = !teams[0].trim() || teams[0].trim() === DEFAULT_TEAMS[0] ? (teams[1].trim() && teams[1].trim() !== DEFAULT_TEAMS[1] ? 1 : 0) : 0;
@@ -238,26 +239,24 @@ export function ReelMaker() {
     remember(other);
     const found = other ? flip(seen.watched, seen.moments) : seen;
     const kits: [string, string] = other ? [seen.colours[1], seen.colours[0]] : seen.colours;
-    // Watching the rest later: what was shown before stays as the person left it.
-    const before = watched?.told ?? [];
-    const fresh = found.moments.filter((m) => before.every((t) => Math.abs(t - m.t) > 8));
-    setWatched({ ...found.watched, told: [...before, ...fresh.map((m) => m.t)] });
-    setColours((now) => (now.some((c, i) => c !== DEFAULT_COLOURS[i]) ? now : kits));
-    // Which team is at home cannot be seen; what they wear can.
-    const worn: [string, string] = [kitName(kits[0]), kitName(kits[1])];
-    setTeams((now) => (now[0] === DEFAULT_TEAMS[0] && now[1] === DEFAULT_TEAMS[1] && worn[0] && worn[1] && worn[0] !== worn[1] ? worn : now));
-    setKickOff((now) => now || seen.kickOff);
-    // What a person tagged stands; what was only heard has now been looked at.
-    setMoments((all) => {
-      const mine = watched ? all : all.filter((m) => m.kind !== "found");
-      return [...mine, ...newMoments(mine, fresh).slice(0, MAX_MOMENTS - mine.length)];
-    });
+    const merged = merge(moments, watched?.told ?? [], found.moments, seen.kickOffs, MAX_MOMENTS);
+    setMoments(merged.moments);
+    setWatched({ ...found.watched, told: merged.told });
+    if (!watched) {
+      const mine = (i: Side) => colours[i] !== DEFAULT_COLOURS[i];
+      const worn: [string, string] = [mine(0) ? colours[0] : kits[0], mine(1) ? colours[1] : kits[1]];
+      setColours(worn);
+      // Which team is at home cannot be seen; what they wear can.
+      const called = teams.map((t, i) => (!t.trim() || t.trim() === DEFAULT_TEAMS[i] ? kitName(worn[i]) : t)) as [string, string];
+      if (called[0] && called[1] && called[0] !== called[1]) setTeams(called);
+      setKickOff(kickOff || seen.kickOff);
+    }
     // Highlights must not come out by themselves while part of the match was not seen.
-    const all = !found.watched.missed?.length;
-    setMakeNext(all && fresh.length + before.length > 0);
+    const all = !found.watched.missed?.length && !found.watched.unlooked?.some((u) => !u.goal);
+    setMakeNext(all && merged.moments.length > 0);
     setStatus(
       !all ? "The AI has watched most of your match."
-        : fresh.length || before.length ? "The AI has watched your match." : "The AI has watched your match and saw no goals or shots.",
+        : merged.moments.length ? "The AI has watched your match." : "The AI has watched your match and saw no goals or shots.",
     );
   }
   // The names and tags may change while the AI watches: finish with how they are now.
@@ -293,24 +292,30 @@ export function ReelMaker() {
         onProgress: (done, doing) => { if (!controller.signal.aborted) setWatch({ done, doing }); },
         onKits: (kits) => { if (!controller.signal.aborted && latest.current.crossed(kits.colours) === null) setWhose(kits); },
       });
-      if (!controller.signal.aborted) latest.current.finish(seen);
+      if (controller.signal.aborted) return;
+      latest.current.finish(seen);
+      if (seen.refused) refusedBy(seen.refused);
     } catch (e) {
       if (controller.signal.aborted) return;
       setWhose(null);
-      if (!(e instanceof WatchError)) console.error(e);
-      if (e instanceof WatchError && e.code === "access") {
-        setVisionAccessCode("");
-        setCode("");
-        setAskCode(true);
-      }
-      if (e instanceof WatchError && e.code === "off") setCanWatch(false);
-      fail(e instanceof WatchError ? e.message : "The AI could not watch this video in this browser.");
+      // Nothing to show for it: the free way takes over.
+      if (e instanceof WatchError && e.code === "off" && !watched) setCanWatch(false);
+      refusedBy(e);
     } finally {
       if (watching.current === controller) {
         watching.current = null;
         setWatch(null);
       }
     }
+  }
+  function refusedBy(e: unknown) {
+    if (!(e instanceof WatchError)) console.error(e);
+    if (e instanceof WatchError && e.code === "access") {
+      setVisionAccessCode("");
+      setCode("");
+      setAskCode(true);
+    }
+    fail(e instanceof WatchError ? e.message : "The AI could not watch this video in this browser.");
   }
   function answerKit(kit: 0 | 1) {
     remember(kit !== asked);
@@ -354,7 +359,7 @@ export function ReelMaker() {
     const el = player.current;
     if (!el) return;
     if (speed !== 1) setRate(1);
-    seek(moment.t - 6);
+    seek(moment.t - (moment.after ? CLIP_BEFORE_AFTERMATH : 6)); // the goal itself was a while before its celebration
     stopAt.current = Math.min(duration, moment.t + CLIP_AFTER);
     void el.play().catch(() => {});
   }
@@ -443,13 +448,15 @@ export function ReelMaker() {
     } catch (e) {
       if (!controller.signal.aborted) {
         console.error(e);
+        // Said where the progress was: nobody looks below the list for a video that made itself.
+        const by = watched && !tapped ? "video" : "make";
         fail(
           e instanceof ReelError
             ? e.message
             : quality === "share"
               ? "The highlights could not be made in this browser. Try the original-quality version, or another browser."
               : "The highlights could not be made from this video in this browser.",
-          "make",
+          by,
         );
       }
     } finally {
@@ -655,31 +662,36 @@ export function ReelMaker() {
               <button className="pitch-button-ghost min-h-11 px-3 text-sm" onClick={() => { watching.current?.abort(); watching.current = null; setWatch(null); setWhose(null); }}>Stop</button>
             </div>
           </div>
-        ) : canWatch && !whose && (!watched || missed.length > 0) && (
+        ) : !whose && (watched ? partial : canWatch) && (
           <form className="rounded-xl bg-white/5 p-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void watchForMe(); }}>
-            {watched && <p>The AI has not seen <span className="font-semibold tabular-nums">{spans(missed)}</span> yet, so the score may miss goals.</p>}
-            {askCode && (
+            {missed.length > 0 ? (
+              <p>The AI has not seen <span className="font-semibold tabular-nums">{spans(missed)}</span> yet, so the score may miss goals.</p>
+            ) : unlooked > 0 && (
+              <p>The AI still has to look closely at {unlooked === 1 ? "one moment" : `${unlooked} moments`}, so the numbers may change.</p>
+            )}
+            {canWatch && askCode && (
               <label className="block text-sm">
                 Access code from the Pitchlens owner
                 <input type="password" autoComplete="off" className="pitch-input w-full mt-2" value={code} onChange={(e) => setCode(e.target.value)} />
               </label>
             )}
-            <button className="pitch-button-primary w-full py-4 text-base" disabled={!duration}>
-              {watched ? "Watch the rest" : "Watch the match for me"}
-            </button>
-            {watched && (
+            {canWatch && (
+              <button className="pitch-button-primary w-full py-4 text-base" disabled={!duration}>
+                {watched ? "Watch the rest" : "Watch the match for me"}
+              </button>
+            )}
+            {watched ? (
               <button
                 type="button"
-                className="pitch-button-ghost w-full min-h-11"
+                className={`${canWatch ? "pitch-button-ghost" : "pitch-button-primary"} w-full min-h-11`}
                 onClick={() => {
-                  setWatched({ ...watched, missed: [] });
+                  setWatched({ ...watched, missed: [], unlooked: [] });
                   setMakeNext(moments.length > 0);
                 }}
               >
                 The score is right as it is
               </button>
-            )}
-            {!watched && (
+            ) : (
               <p className="text-sm text-pitch-muted">
                 AI finds the goals, shots, saves and possession, then makes your highlights. It sends about {megabytesToSend(duration)} MB of
                 small pictures to Anthropic&apos;s AI; the video stays here. Only use footage you may share.

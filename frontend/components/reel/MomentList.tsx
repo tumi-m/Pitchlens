@@ -16,6 +16,8 @@ export function MomentList({ moments, teams, colours, kickOff, onOpen, onChange,
   onRemove: (id: string) => void;
 }) {
   const [open, setOpen] = useState("");
+  /** What was picked for a moment that belongs to neither team yet: it counts once the team is picked too. */
+  const [picked, setPicked] = useState<MomentKind | null>(null);
   const choice = (on: boolean) =>
     `${on ? "bg-white/15 text-white ring-2 ring-inset ring-white/70" : "bg-white/5 text-pitch-muted hover:bg-white/10"} flex items-center justify-center gap-2 min-h-11 min-w-0 px-2 rounded-lg text-sm font-medium`;
   return (
@@ -24,7 +26,8 @@ export function MomentList({ moments, teams, colours, kickOff, onOpen, onChange,
         const name = `${kindLabel(m.kind)} at ${clockTime(m.t)}`;
         // A save is the goalkeeper's, a goal or chance the other side's.
         const crosses = (kind: MomentKind) => (m.kind === "save" && (kind === "goal" || kind === "chance")) || (kind === "save" && (m.kind === "goal" || m.kind === "chance"));
-        const set = (kind: MomentKind, side: Side) => onChange(m.id, { kind, side });
+        const kind = open === m.id && !hasSide(m) ? picked : m.kind;
+        const set = (kind: MomentKind, side: Side) => { setPicked(null); onChange(m.id, { kind, side }); };
         return (
           <li key={m.id} className="py-2 space-y-2">
             <div className="flex items-center gap-2">
@@ -33,6 +36,7 @@ export function MomentList({ moments, teams, colours, kickOff, onOpen, onChange,
                 className="min-h-11 text-left text-sm shrink-0 w-28"
                 aria-expanded={open === m.id}
                 onClick={() => {
+                  setPicked(null);
                   setOpen(open === m.id ? "" : m.id);
                   if (open !== m.id) onOpen(m);
                 }}
@@ -54,19 +58,27 @@ export function MomentList({ moments, teams, colours, kickOff, onOpen, onChange,
             </div>
             {open === m.id && (
               <div role="group" aria-label={`Change ${name}`} className="grid grid-cols-4 gap-2 pb-1">
-                {KINDS.map(({ kind, label }) => (
-                  <button key={kind} aria-pressed={m.kind === kind} className={choice(m.kind === kind)} onClick={() => set(kind, crosses(kind) ? ((1 - m.side) as Side) : m.side)}>{label}</button>
+                {KINDS.map((k) => (
+                  <button
+                    key={k.kind}
+                    aria-pressed={kind === k.kind}
+                    className={choice(kind === k.kind)}
+                    onClick={() => (hasSide(m) ? set(k.kind, crosses(k.kind) ? ((1 - m.side) as Side) : m.side) : setPicked(k.kind))}
+                  >
+                    {k.label}
+                  </button>
                 ))}
                 {([0, 1] as const).map((s) => (
                   <button
                     key={s}
                     aria-pressed={hasSide(m) && m.side === s}
                     className={`${choice(hasSide(m) && m.side === s)} col-span-2`}
-                    onClick={() => set(hasSide(m) ? m.kind : "goal", s)}
+                    onClick={() => set(kind && kind !== "found" && kind !== "kept" ? kind : "goal", s)}
                   >
                     <Stripe colour={colours[s]} className="w-1 h-5 rounded-sm" /> <span className="truncate">{teams[s]}</span>
                   </button>
                 ))}
+                {!hasSide(m) && picked && <p className="col-span-4 text-sm text-pitch-muted">Now tap the team{picked === "save" && " of the goalkeeper"}.</p>}
               </div>
             )}
           </li>

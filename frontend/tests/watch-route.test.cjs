@@ -112,11 +112,11 @@ test('says plainly whether trying again can help', async () => {
   // The owner's own limit is spent: no use in asking again this month.
   assert.deepEqual(await codes(error(429, 'rate_limit_error', 'x', { error_code: 'enforced_spend_limit_reached' })), [503, 'off']);
   // One unreadable picture must not end the whole match.
-  assert.deepEqual(await codes(error(400, 'invalid_request_error', 'Could not process image')), [422, undefined]);
+  assert.deepEqual(await codes(error(400, 'invalid_request_error', 'Could not process image')), [422, 'unusable']);
   assert.deepEqual(await codes(error(429, 'rate_limit_error')), [429, 'retry']);
   assert.deepEqual(await codes(error(529, 'overloaded_error')), [502, 'retry']);
-  assert.deepEqual(await codes(answer(null, 'refusal')), [502, 'retry']);
-  assert.deepEqual(await codes(answer({ what: 'party' })), [502, 'retry']);
+  assert.deepEqual(await codes(answer(null, 'refusal')), [502, 'unusable']);
+  assert.deepEqual(await codes(answer({ what: 'party' })), [502, 'unusable']);
 });
 
 test('stops at the hourly limit, before paying', async () => {
@@ -125,6 +125,9 @@ test('stops at the hourly limit, before paying', async () => {
     const { status, body } = await post();
     assert.deepEqual([status, body.code], [429, 'full']);
     assert.equal(asked.length, 0);
+    process.env.WATCH_CALLS_PER_HOUR = '0';
+    assert.equal((await route.GET().json()).available, false);
+    assert.equal((await post()).body.code, 'off');
   } finally {
     delete process.env.WATCH_CALLS_PER_HOUR;
   }

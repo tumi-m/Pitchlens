@@ -111,6 +111,7 @@ test("a typed team name leads to one question, and the goal goes to the right si
   await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
   await expect(page.getByLabel("Team 1")).toHaveValue("Lions");
+  await expect(page.getByLabel("Team 2")).toHaveValue("Yellow");
   await expect(page.getByRole("region", { name: "Match stats" })).toContainText("0Corners1");
 });
 
@@ -148,11 +149,16 @@ test("what could not be watched is named, holds back the final score, and only t
 test("the AI giving out near the end keeps what was already paid for", async ({ page }) => {
   await ai(page, { fail: (step) => (step === "look" ? { status: 503, code: "off" } : null) });
   await start(page);
-  // Nobody looked closely at the goal: a person decides.
+  // Nobody looked closely at the goal: the page says why, and a person decides.
+  await expect(page.getByRole("alert").filter({ hasText: "The AI is busy." })).toBeVisible({ timeout: 30_000 });
   const check = page.getByRole("region", { name: "Check the clips" });
   await expect(check).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("region", { name: "Match stats" })).toContainText("1Corners0");
   await check.getByRole("button", { name: "Goal Black" }).click();
+  // Nobody has looked at what came of the corner either, so the score is not called final without a word.
+  await expect(page.getByText(/still has to look closely at one moment/)).toBeVisible();
+  await expect(page.getByTestId("reel-ready")).toHaveCount(0);
+  await page.getByRole("button", { name: "The score is right as it is" }).click();
   await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
 });
 
@@ -208,4 +214,71 @@ test("making the highlights again from below the list ends at the new video", as
   await again.click();
   await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByLabel("Your highlights")).toBeInViewport({ ratio: 0.9 });
+});
+
+const SHOTS = { events: [{ t: 8, kind: "shot", team: "A", note: "over the bar" }, { t: 25, kind: "goal", team: "B", note: "in the net" }], ball: [] };
+
+test("the hourly limit during the close looks is said, and the rest comes later without paying twice", async ({ page }) => {
+  let full = true;
+  const asked = await ai(page, {
+    stretch: SHOTS,
+    look: (hint) => (hint.includes("shot") ? { what: "shot", t: 8, team: "A", sure: true } : { what: "goal", t: 25, team: "B", sure: true }),
+    fail: (step) => (full && step === "look" ? { status: 429, code: "full" } : null),
+  });
+  await start(page);
+  await expect(page.getByText(/still has to look closely at 2 moments/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("alert").filter({ hasText: "The AI is busy." })).toBeVisible();
+  await expect(page.getByText(/saw no goals/)).toHaveCount(0);
+  await expect(page.getByTestId("reel-ready")).toHaveCount(0);
+  full = false;
+  // Also after a reload. The open question answers itself.
+  await page.reload();
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await expect(page.getByRole("region", { name: "Check the clips" })).toBeVisible();
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
+  await expect(page.getByRole("region", { name: "Match stats" })).toContainText("1Shots1");
+  await expect(page.getByRole("region", { name: "Check the clips" })).toHaveCount(0);
+  expect(asked.filter((a) => a.step !== "look")).toHaveLength(2);
+});
+
+test("a wrong code while watching the rest asks for the code again", async ({ page }) => {
+  let code: { status: number; code: string } | null = { status: 429, code: "full" };
+  await ai(page, { stretch: SHOTS, fail: (step) => (step === "look" ? code : null) });
+  await start(page);
+  await expect(page.getByRole("button", { name: "Watch the rest" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByLabel("Access code")).toHaveCount(0);
+  code = { status: 401, code: "access" };
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByLabel("Access code")).toHaveValue("");
+  code = null;
+  await page.getByLabel("Access code").fill("the-new-one");
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+});
+
+test("picking only your own colour is enough: the other team gets the kit it wears", async ({ page }) => {
+  await ai(page);
+  await start(page, async () => {
+    await page.getByRole("button", { name: /^Colour for Home/ }).click();
+    await page.getByRole("button", { name: "Black" }).click();
+  });
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
+  await expect(page.getByLabel("Team 1")).toHaveValue("Black");
+  await expect(page.getByLabel("Team 2")).toHaveValue("Yellow");
+});
+
+test("a moment without a team counts once its team is tapped, not before", async ({ page }) => {
+  await ai(page, { look: () => ({ what: "goal", t: 20, team: "A", sure: false }) });
+  await start(page);
+  await page.getByRole("button", { name: /^Found 0:20/ }).click({ timeout: 30_000 });
+  const row = page.getByRole("group", { name: /Change Found/ });
+  await row.getByRole("button", { name: "Goal" }).click();
+  await expect(row).toContainText("Now tap the team");
+  await expect(page.getByRole("region", { name: "Check the clips" })).toBeVisible();
+  await row.getByRole("button", { name: "Black" }).click();
+  await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
 });

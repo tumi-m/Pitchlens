@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { aiWatches, sameSecret } from "@/lib/server/guard";
+import { aiWatches, questionsPerHour, sameSecret } from "@/lib/server/guard";
 import { KIT_COLOURS } from "@/lib/reel/reel";
 import { SEEN } from "@/lib/reel/watched";
 
@@ -56,7 +56,7 @@ This is one stretch of the match. List its events:
 
 Doubtful goals and shots belong in the list, because each is looked at again more closely. Corners and free kicks are not looked at again, so list only the ones you can see being taken.
 
-Then give the spells in which one team clearly has the ball. Leave out times when the ball is out of play or you cannot tell. Use only times between the first and the last picture. Warm-ups, breaks and pictures without play have no events and no spells.`;
+Then give the spells in which one team clearly has the ball. Leave out times when the ball is out of play or you cannot tell. Use only times between the first and the last picture. Warm-ups, breaks and pictures without play have no events and no spells. In a penalty shoot-out after the match, list every kick as a penalty.`;
   return `${who}
 
 These pictures show one moment closely, followed by a few later ones that show what it led to. Someone who watched quickly noted: "${hint}". That note may be wrong.
@@ -74,17 +74,13 @@ Set "sure" to true for a goal only if you see the ball in the net, or if the pla
 const refuse = (status: number, detail: string, code?: string) =>
   Response.json({ detail, code }, { status, headers: { "Cache-Control": "no-store" } });
 
-/**
- * A brake on the owner's bill: questions per hour, about ten matches' worth. Each running copy of the
- * site counts for itself, so the firm limit is the monthly spend limit of the AI account.
- */
-const hourly = () => Number(process.env.WATCH_CALLS_PER_HOUR) || 400;
+/** Each running copy of the site counts for itself: the firm limit is the monthly spend limit of the AI account. */
 let hour = 0;
 let asked = 0;
 function overBudget() {
   const now = Math.floor(Date.now() / 3_600_000);
   if (now !== hour) [hour, asked] = [now, 0];
-  return ++asked > hourly();
+  return ++asked > questionsPerHour();
 }
 /** No question will be answered: no money left, a limit the owner set, or a model this account may not use. */
 const closed = (e: InstanceType<typeof Anthropic.APIError>) => {
@@ -157,7 +153,7 @@ export async function POST(request: NextRequest) {
     );
     // What a match really costs shows up in the hosting log; nothing about the match does.
     console.info("watch", step, pictures.length, answer.usage.input_tokens, answer.usage.output_tokens);
-    if (answer.stop_reason !== "end_turn" || !answer.parsed_output) return refuse(502, "The AI gave no usable answer.", "retry");
+    if (answer.stop_reason !== "end_turn" || !answer.parsed_output) return refuse(502, "The AI gave no usable answer.", "unusable");
     return Response.json(answer.parsed_output, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (request.signal.aborted) return refuse(499, "Cancelled.");
@@ -168,9 +164,11 @@ export async function POST(request: NextRequest) {
     if (e instanceof Anthropic.RateLimitError) return refuse(429, "The AI is busy.", "retry");
     if (e instanceof Anthropic.BadRequestError) {
       console.error("watch: question refused", e.message);
-      return refuse(422, "The AI could not read these pictures.");
+      return refuse(422, "The AI could not read these pictures.", "unusable");
     }
     console.error("watch:", e instanceof Error ? e.message : e);
+    // Paid for, but not in the shape asked for: asking the same again and again would only cost more.
+    if (!(e instanceof Anthropic.APIError)) return refuse(502, "The AI gave no usable answer.", "unusable");
     return refuse(502, "The AI could not be reached.", "retry");
   }
 }
