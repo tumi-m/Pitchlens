@@ -33,9 +33,9 @@ export function MatchStats({ watched, moments, teams, colours }: {
         })}
       </dl>
       <p className="text-xs text-pitch-muted">
-        Counted by AI from pictures of the match, so expect some misses. Goals, shots and saves follow the list below: fix one there and the numbers change.
-        {!scoreKnown(moments) && " Some moments still need your answer."}
-        {watched.seen < 0.95 && ` It could watch ${Math.round(watched.seen * 100)}% of the video.`}
+        Counted by AI from pictures of the match, so expect some misses. Goals, shots and saves follow the list below: tap one to correct it.
+        {!scoreKnown({ moments }) && " Some moments still need your answer."}
+        {watched.seen < 1 && ` It could watch ${Math.floor(watched.seen * 100)}% of the video.`}
       </p>
     </section>
   );

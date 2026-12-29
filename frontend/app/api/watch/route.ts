@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { sameSecret } from "@/lib/server/guard";
+import { aiWatches, sameSecret } from "@/lib/server/guard";
 import { KIT_COLOURS } from "@/lib/reel/reel";
 import { SEEN } from "@/lib/reel/watched";
 
@@ -30,7 +30,7 @@ const StretchAnswer = z.object({
   ball: z.array(z.object({ from: z.number(), to: z.number(), team })).describe("Spells in which one team has the ball"),
 });
 const VerdictAnswer = z.object({
-  what: z.enum(["goal", "shot", "save", "nothing"]),
+  what: z.enum(["goal", "earlier_goal", "shot", "save", "nothing"]),
   t: z.number().describe("When it happens, in seconds"),
   team: team.describe("The attacking team; for a goal, the team it counts for"),
   sure: z.boolean(),
@@ -61,22 +61,43 @@ Then give the spells in which one team clearly has the ball. Leave out times whe
 
 These pictures show one moment closely, followed by a few later ones that show what it led to. Someone who watched quickly noted: "${hint}". That note may be wrong.
 
-Decide what happened at this moment: a goal, a shot that missed or was blocked, a save, or nothing of these. Set "sure" to true for a goal only if you see the ball in the net, or if the players' reaction and the restart leave no other explanation.`;
+Decide what happened at this moment:
+- goal: it goes in during these pictures
+- earlier_goal: they show only what follows a goal scored before the first picture, such as the celebration, the walk back or the kick-off
+- shot: an attempt that missed or was blocked
+- save: the goalkeeper stopped an attempt
+- nothing: none of these
+
+Set "sure" to true for a goal only if you see the ball in the net, or if the players' reaction and the restart leave no other explanation.`;
 }
 
 const refuse = (status: number, detail: string, code?: string) =>
   Response.json({ detail, code }, { status, headers: { "Cache-Control": "no-store" } });
 
-const accessCode = () => (process.env.VISION_ACCESS_CODE || "").trim();
-/** Every match costs real money: without an access code to ask for, this stays off. */
-const available = () => !!process.env.ANTHROPIC_API_KEY && !!accessCode();
+/**
+ * A brake on the owner's bill: questions per hour, about ten matches' worth. Each running copy of the
+ * site counts for itself, so the firm limit is the monthly spend limit of the AI account.
+ */
+const hourly = () => Number(process.env.WATCH_CALLS_PER_HOUR) || 400;
+let hour = 0;
+let asked = 0;
+function overBudget() {
+  const now = Math.floor(Date.now() / 3_600_000);
+  if (now !== hour) [hour, asked] = [now, 0];
+  return ++asked > hourly();
+}
+/** No question will be answered: no money left, a limit the owner set, or a model this account may not use. */
+const closed = (e: InstanceType<typeof Anthropic.APIError>) => {
+  const details = (e.error as { error?: { details?: { error_code?: string } } } | undefined)?.error?.details;
+  return [401, 402, 403, 404].includes(e.status ?? 0) || (e.status === 400 && /credit|billing|retention/i.test(e.message)) || /spend_limit_reached$/.test(details?.error_code ?? "");
+};
 
 export function GET() {
-  return Response.json({ available: available() }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ available: aiWatches() }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: NextRequest) {
-  if (!available()) return refuse(503, "Watching by AI is not set up on this site.", "off");
+  if (!aiWatches()) return refuse(503, "Watching by AI is not set up on this site.", "off");
   const origin = request.headers.get("origin");
   let from: string | null = null;
   try {
@@ -84,7 +105,7 @@ export async function POST(request: NextRequest) {
   } catch {}
   if (!from || from !== request.headers.get("host")) return refuse(403, "Cross-origin request rejected.");
   const sent = request.headers.get("x-pitchlens-access");
-  if (!sameSecret(sent, accessCode()))
+  if (!sameSecret(sent, process.env.VISION_ACCESS_CODE!))
     return refuse(401, sent ? "That access code was not accepted." : "Enter the access code to continue.", "access");
   if (Number(request.headers.get("content-length")) > MAX_BODY) return refuse(413, "Too many pictures at once.");
 
@@ -107,6 +128,7 @@ export async function POST(request: NextRequest) {
   } catch {
     return refuse(400, "The pictures could not be read.");
   }
+  if (overBudget()) return refuse(429, "The AI has watched a lot of football this hour. Try again in an hour: it carries on where it stopped.", "full");
 
   try {
     const client = new Anthropic({ timeout: 130_000, maxRetries: 1 });
@@ -139,15 +161,14 @@ export async function POST(request: NextRequest) {
     return Response.json(answer.parsed_output, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (request.signal.aborted) return refuse(499, "Cancelled.");
-    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
-      console.error("watch: the AI key was refused");
+    if (e instanceof Anthropic.APIError && closed(e)) {
+      console.error("watch: refused by the AI account", e.status, e.message);
       return refuse(503, "Watching by AI is not working on this site right now.", "off");
     }
     if (e instanceof Anthropic.RateLimitError) return refuse(429, "The AI is busy.", "retry");
     if (e instanceof Anthropic.BadRequestError) {
-      // Among them: the account has run out of credit.
-      console.error("watch: request refused", e.message);
-      return refuse(503, "Watching by AI is not working on this site right now.", "off");
+      console.error("watch: question refused", e.message);
+      return refuse(422, "The AI could not read these pictures.");
     }
     console.error("watch:", e instanceof Error ? e.message : e);
     return refuse(502, "The AI could not be reached.", "retry");

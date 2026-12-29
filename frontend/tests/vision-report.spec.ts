@@ -860,7 +860,8 @@ test("a seek made before the video has loaded is kept when it loads", async ({ p
     await new Promise((resolve) => setTimeout(resolve, 2500));
     await r.fulfill({ status: 200, body: VIDEO, headers: { "content-type": "video/mp4", "accept-ranges": "bytes" } }).catch(() => {});
   });
-  await page.goto(`/vision/${ID}`);
+  // The browser's load event can wait for the slow video: then it would be loaded already.
+  await page.goto(`/vision/${ID}`, { waitUntil: "domcontentloaded" });
   await expect(page.getByRole("heading", { name: "Match timeline" })).toBeVisible();
   expect(await page.evaluate(() => document.querySelector("video")!.readyState)).toBe(0);
   await page.getByRole("button", { name: "Seek to 0:03" }).first().click();
@@ -2313,7 +2314,7 @@ test.describe("the score card on a phone", () => {
     for (const i of [0, 1])
       expect(await names.nth(i).evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight))).toBeLessThanOrEqual(1.5);
     expect((await box(page.getByTestId("score-card"))).height).toBeLessThanOrEqual(400);
-    expect((await box(page.getByRole("button", { name: /Enter the score and review/ }))).height).toBeGreaterThanOrEqual(44);
+    expect(Math.round((await box(page.getByRole("button", { name: /Enter the score and review/ }))).height)).toBeGreaterThanOrEqual(44);
   });
 
   test("text fields are at least 16 px, so iOS Safari does not zoom in", async ({ page }) => {

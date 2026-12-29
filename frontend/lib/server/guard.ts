@@ -8,3 +8,6 @@ export function sameSecret(given: string | null, expected: string) {
   const b = Buffer.from(expected.trim());
   return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 }
+
+/** Every match the AI watches costs real money: without an access code to ask for, it stays off. */
+export const aiWatches = () => !!process.env.ANTHROPIC_API_KEY && !!(process.env.VISION_ACCESS_CODE || "").trim();

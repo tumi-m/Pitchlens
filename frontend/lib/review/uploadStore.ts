@@ -1,5 +1,6 @@
 import { uploadToVision, VisionJob, VisionStartedError } from "./vision";
 import type { UploadAck } from "./uploadProgress";
+import { holdWakeLock } from "@/lib/wakeLock";
 
 /**
  * Uploads in flight in this tab, outside any page: the upload page can be left
@@ -75,44 +76,6 @@ export function dismissUpload(entry: UploadEntry) {
 export function markLeft(entry: UploadEntry, left: boolean) {
   entry.left = left;
   emit();
-}
-
-export function wakeLockSupported() {
-  return typeof navigator !== "undefined" && "wakeLock" in navigator;
-}
-
-/** Keeps the screen on while an upload runs (phones lock after 30 s in Low Power
- *  Mode, which suspends the page). The browser drops the lock whenever the page
- *  is hidden, so it is asked for again when the page is visible. */
-function holdWakeLock(): () => void {
-  if (!wakeLockSupported()) return () => {};
-  let sentinel: WakeLockSentinel | null = null;
-  let stopped = false;
-  const request = async () => {
-    try {
-      const next = await navigator.wakeLock.request("screen");
-      if (stopped) {
-        next.release().catch(() => {});
-        return;
-      }
-      const previous = sentinel;
-      sentinel = next;
-      previous?.release().catch(() => {});
-    } catch {
-      // NotAllowedError while hidden, or the browser refused: the upload goes on.
-    }
-  };
-  const visible = () => {
-    if (document.visibilityState === "visible") request();
-  };
-  request();
-  document.addEventListener("visibilitychange", visible);
-  return () => {
-    stopped = true;
-    document.removeEventListener("visibilitychange", visible);
-    sentinel?.release().catch(() => {});
-    sentinel = null;
-  };
 }
 
 /** Starts an upload that outlives the page that started it. */

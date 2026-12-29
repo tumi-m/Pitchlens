@@ -50,7 +50,7 @@ export function drawOverlay(
 
   // Declared for the replay tag too, which sits under the bar on upright video.
   const upright = width < height;
-  if (scoreKnown(match.moments)) {
+  if (scoreKnown(match)) {
     // The goal is already on the board when its replay runs: the score does not go back.
     // One tagged at the very end can lie a hair after the clip's own end.
     const score = scoreAt(match.moments, replay ? Math.max(clip.to, replay.goal.t) : t).join("–");

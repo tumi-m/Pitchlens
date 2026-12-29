@@ -103,12 +103,29 @@ test('sends each picture after its time, and gives back the checked answer', asy
 });
 
 test('says plainly whether trying again can help', async () => {
-  const error = (status, type) => ({ status, body: { type: 'error', error: { type, message: 'x' } } });
+  const error = (status, type, message = 'x', details) => ({ status, body: { type: 'error', error: { type, message, details } } });
   const codes = async (r) => { reply = r; const a = await post(); return [a.status, a.body.code]; };
   assert.deepEqual(await codes(error(401, 'authentication_error')), [503, 'off']);
-  assert.deepEqual(await codes(error(400, 'invalid_request_error')), [503, 'off']);
+  assert.deepEqual(await codes(error(402, 'billing_error')), [503, 'off']);
+  assert.deepEqual(await codes(error(404, 'not_found_error')), [503, 'off']);
+  assert.deepEqual(await codes(error(400, 'invalid_request_error', 'Your credit balance is too low')), [503, 'off']);
+  // The owner's own limit is spent: no use in asking again this month.
+  assert.deepEqual(await codes(error(429, 'rate_limit_error', 'x', { error_code: 'enforced_spend_limit_reached' })), [503, 'off']);
+  // One unreadable picture must not end the whole match.
+  assert.deepEqual(await codes(error(400, 'invalid_request_error', 'Could not process image')), [422, undefined]);
   assert.deepEqual(await codes(error(429, 'rate_limit_error')), [429, 'retry']);
   assert.deepEqual(await codes(error(529, 'overloaded_error')), [502, 'retry']);
   assert.deepEqual(await codes(answer(null, 'refusal')), [502, 'retry']);
   assert.deepEqual(await codes(answer({ what: 'party' })), [502, 'retry']);
+});
+
+test('stops at the hourly limit, before paying', async () => {
+  process.env.WATCH_CALLS_PER_HOUR = '1';
+  try {
+    const { status, body } = await post();
+    assert.deepEqual([status, body.code], [429, 'full']);
+    assert.equal(asked.length, 0);
+  } finally {
+    delete process.env.WATCH_CALLS_PER_HOUR;
+  }
 });

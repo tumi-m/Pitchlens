@@ -13,8 +13,9 @@ export type Moment = {
   t: number;
   player: string;
 };
-/** `colours` are the two kits, as #rrggbb. `kickOff`: seconds into the video when play starts (left out: 0). */
-export type ReelMatch = { teams: [string, string]; colours: [string, string]; moments: Moment[]; kickOff?: number; watched?: Watched };
+/** `colours` are the two kits, as #rrggbb. `kickOff`: seconds into the video when play starts (left out: 0).
+ *  `partial`: some of the match was never seen, so there may be goals nobody knows of. */
+export type ReelMatch = { teams: [string, string]; colours: [string, string]; moments: Moment[]; kickOff?: number; partial?: boolean; watched?: Watched };
 /** Colours may be left out: the defaults stand in. */
 export type ReelInput = Omit<ReelMatch, "colours"> & Partial<Pick<ReelMatch, "colours">>;
 
@@ -52,7 +53,7 @@ export const kindLabel = (kind: MomentKind) =>
 /** Whether anyone said which team this moment belongs to. */
 export const hasSide = (moment: Moment) => moment.kind !== "found" && moment.kind !== "kept";
 /** The score is only known once every found moment has been looked at: one of them may be a goal. */
-export const scoreKnown = (moments: Moment[]) => !moments.some((m) => m.kind === "found");
+export const scoreKnown = ({ moments, partial }: Pick<ReelMatch, "moments" | "partial">) => !partial && !moments.some((m) => m.kind === "found");
 
 /** People tag just after they see it: most of a clip is the build-up. */
 export const CLIP_BEFORE = 9;
@@ -103,11 +104,11 @@ export function replayFor(clip: Clip): Replay | null {
  * How long the share reel plays: opening card, clips, replays and closing card.
  * `extras` false: only the clips, for a recording whose sound cannot pause.
  */
-export function shareSeconds(clips: Clip[], { replays = true, extras = true }: { replays?: boolean; extras?: boolean } = {}) {
+export function shareSeconds(clips: Clip[], { replays = true, extras = true, partial = false }: { replays?: boolean; extras?: boolean; partial?: boolean } = {}) {
   if (!clips.length || !extras) return reelSeconds(clips);
   const again = replays ? clips.map(replayFor) : [];
   return (
-    OPENING_SECONDS + reelSeconds(clips) + (scoreKnown(clips.flatMap((c) => c.moments)) ? CLOSING_SECONDS : 0) +
+    OPENING_SECONDS + reelSeconds(clips) + (scoreKnown({ moments: clips.flatMap((c) => c.moments), partial }) ? CLOSING_SECONDS : 0) +
     again.reduce((sum, r) => sum + (r ? (r.to - r.from) * REPLAY_SLOWDOWN : 0), 0)
   );
 }
@@ -177,8 +178,8 @@ export const captionOf = (moment: Moment, teams: [string, string]) => {
 export const captionAt = (clip: Clip, t: number, teams: [string, string]) => captionOf(momentAt(clip, t), teams);
 
 /** Ready to paste into the team's group chat. */
-export function reelSummary({ teams, moments }: Pick<ReelMatch, "teams" | "moments">): string {
-  if (!scoreKnown(moments)) return `${teams[0]} v ${teams[1]}`;
+export function reelSummary({ teams, moments, partial }: Pick<ReelMatch, "teams" | "moments" | "partial">): string {
+  if (!scoreKnown({ moments, partial })) return `${teams[0]} v ${teams[1]}`;
   const [a, b] = finalScore(moments);
   const lines = [`${teams[0]} ${a}–${b} ${teams[1]}`];
   for (const side of [0, 1] as const) {

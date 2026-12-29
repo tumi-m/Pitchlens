@@ -141,7 +141,7 @@ export async function cutReel(
     const silent = sound?.silent;
     const extras = !sound || !!silent; // see takesExtras
 
-    const total = quality === "share" ? shareSeconds(clips, { replays, extras }) : reelSeconds(clips);
+    const total = quality === "share" ? shareSeconds(clips, { replays, extras, partial: match.partial }) : reelSeconds(clips);
     const report = (done: number) => onProgress?.(Math.min(1, done / total));
     let soundEnd = 0;
     let hasSound = false;
@@ -283,7 +283,7 @@ export async function cutReel(
         at += (replay.to - replay.from) * REPLAY_SLOWDOWN;
         await addSilence(at);
       }
-      if (extras && scoreKnown(match.moments)) await card(drawClosing, CLOSING_SECONDS);
+      if (extras && scoreKnown(match)) await card(drawClosing, CLOSING_SECONDS);
     }
     if (at <= 0) throw new ReelError("No video was found at the tagged moments.");
     signal?.throwIfAborted();

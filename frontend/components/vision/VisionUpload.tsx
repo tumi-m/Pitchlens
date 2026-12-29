@@ -40,8 +40,8 @@ import {
   startUpload,
   subscribeUploads,
   uploadsVersion,
-  wakeLockSupported,
 } from "@/lib/review/uploadStore";
+import { wakeLockSupported } from "@/lib/wakeLock";
 import { etaSeconds, formatBytes, minutesAt10Mbit, percentLabel } from "@/lib/review/uploadProgress";
 
 /** Bytes as the size people see in Photos or Files ("1.5 MB", "820 MB", "2 GB"). */
