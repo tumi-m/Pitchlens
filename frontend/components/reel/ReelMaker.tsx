@@ -303,8 +303,6 @@ export function ReelMaker() {
     } catch (e) {
       if (controller.signal.aborted) return;
       setWhose(null);
-      // Nothing to show for it: the free way takes over.
-      if (e instanceof WatchError && e.code === "off" && !watched) setCanWatch(false);
       refusedBy(e);
     } finally {
       if (watching.current === controller) {

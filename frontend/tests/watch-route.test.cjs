@@ -32,7 +32,7 @@ before(async () => {
     let body = '';
     req.on('data', (d) => (body += d)).on('end', () => {
       asked.push(JSON.parse(body));
-      res.writeHead(reply.status, { 'content-type': 'application/json', 'retry-after-ms': '1', ...reply.headers }).end(JSON.stringify(reply.body));
+      res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers }).end(JSON.stringify(reply.body));
     });
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -75,6 +75,12 @@ test('stays off until there is both a key to pay with and a code to ask for', as
     process.env[name] = value;
   }
   assert.equal(asked.length, 0);
+});
+
+test('an owner who switched it off is not asked for a setting', async () => {
+  process.env.WATCH_CALLS_PER_HOUR = '0';
+  assert.deepEqual(await route.GET().json(), { available: false, needs: null });
+  delete process.env.WATCH_CALLS_PER_HOUR;
 });
 
 test('nobody without the code, and no other site, can spend money here', async () => {
@@ -143,6 +149,8 @@ test('tells the person with the code what is wrong with the AI account', async (
   assert.match(await says(402, 'billing_error', 'x'), /no credit left/);
   assert.match(await says(400, 'invalid_request_error', 'You have reached your specified workspace API usage limits.'), /spending limit/);
   assert.match(await says(429, 'rate_limit_error', 'x', { error_code: 'enforced_spend_limit_reached' }), /spending limit/);
+  // Not about a picture: every other question would be refused as well.
+  assert.match(await says(400, 'invalid_request_error', 'This organization has been disabled.'), /log on Vercel/);
   assert.match(await says(400, 'invalid_request_error', 'In order to access this model, your organization or workspace must have data retention enabled.'), /data retention/);
 });
 
@@ -150,5 +158,8 @@ test('a key pasted with a line break still works, and a pause the AI asks for is
   process.env.ANTHROPIC_API_KEY = ' fixture-key\n';
   assert.equal((await post()).status, 200);
   reply = { status: 429, headers: { 'retry-after': '37' }, body: { type: 'error', error: { type: 'rate_limit_error', message: 'x' } } };
+  asked = [];
   assert.equal((await post()).body.wait, 37);
+  // The page waits, not the server: a long pause would outlast it and hide the reason.
+  assert.equal(asked.length, 1);
 });

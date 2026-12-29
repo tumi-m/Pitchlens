@@ -90,12 +90,16 @@ function overBudget() {
 function closed(e: InstanceType<typeof Anthropic.APIError>): string | null {
   const code = (e.error as { error?: { details?: { error_code?: string } } } | undefined)?.error?.details?.error_code ?? "";
   const says = (words: RegExp) => e.status === 400 && words.test(e.message);
+  const again = "After that, tap again: it carries on where it stopped.";
   if (/spend_limit_reached$/.test(code) || says(/usage limits/i))
-    return "The monthly spending limit of this site's AI account is used up. The owner can raise it in the Anthropic Console.";
-  if (e.status === 402 || says(/credit|billing/i)) return "This site's AI account has no credit left. The owner can add some in the Anthropic Console.";
-  if (e.status === 401) return "This site's AI key was not accepted. The owner has to check ANTHROPIC_API_KEY in Vercel, then redeploy.";
+    return `The monthly spending limit of this site's AI account is used up. The owner can raise it in the Anthropic Console. ${again}`;
+  if (e.status === 402 || says(/credit|billing/i)) return `This site's AI account has no credit left. The owner can add some in the Anthropic Console. ${again}`;
+  if (e.status === 401) return `This site's AI key was not accepted. The owner has to check ANTHROPIC_API_KEY in Vercel, then redeploy. ${again}`;
   if (e.status === 403 || e.status === 404 || says(/retention/i))
-    return "This site's AI account may not use this AI model. The owner has to check the key's workspace and its data retention in the Anthropic Console.";
+    return `This site's AI account may not use this AI model. The owner has to check the key's workspace and its data retention in the Anthropic Console. ${again}`;
+  // Only a picture is worth going on without. Anything else would be refused for every question.
+  if (e.status === 400 && !/image|media/i.test(`${code} ${e.message}`))
+    return "The AI refused this site's question. The owner can find the reason in the log on Vercel.";
   return null;
 }
 
@@ -138,7 +142,8 @@ export async function POST(request: NextRequest) {
   if (overBudget()) return refuse(429, "The AI has watched a lot of football this hour. Try again in an hour: it carries on where it stopped.", "full");
 
   try {
-    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY!.trim(), timeout: 130_000, maxRetries: 1 });
+    // The browser asks again where that makes sense. Doing it here would keep it from hearing why.
+    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY!.trim(), timeout: 270_000, maxRetries: 0 });
     const answer = await client.beta.messages.parse(
       {
         model: MODEL,
@@ -180,8 +185,8 @@ export async function POST(request: NextRequest) {
       return refuse(422, "The AI could not read these pictures.", "unusable");
     }
     console.error("watch:", e instanceof Error ? e.message : e);
-    // Paid for, but not in the shape asked for: asking the same again and again would only cost more.
-    if (!(e instanceof Anthropic.APIError)) return refuse(502, "The AI gave no usable answer.", "unusable");
+    // Paid for, but too slow or not in the shape asked for: asking the same again and again would only cost more.
+    if (!(e instanceof Anthropic.APIError) || e instanceof Anthropic.APIConnectionTimeoutError) return refuse(502, "The AI gave no usable answer.", "unusable");
     return refuse(502, "The AI could not be reached.", "retry");
   }
 }

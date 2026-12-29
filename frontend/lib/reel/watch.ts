@@ -19,8 +19,8 @@ const CLOSE = 1120;
 /** The server takes 4.4 MB; a phone's pictures vary. */
 const BYTES_PER_CALL = 3.8 * 1024 * 1024;
 const AT_ONCE = 4;
-/** How often one question waits its turn at a busy AI: about ten minutes in all. */
-const TURNS = 14;
+/** A busy AI is waited for, but not for longer than this without a single answer. */
+const BUSY_FOR = 12 * 60_000;
 /** A phone's connection can die without a word. The server gives up earlier than this. */
 const PATIENCE = 300_000;
 /** This many pictures in a row that the file cannot give are a hole worth mentioning. */
@@ -111,7 +111,7 @@ const online = async (signal: AbortSignal) => {
 const UNREADABLE = "This video could not be read. It may be damaged, or only partly downloaded.";
 const weight = (pictures: Picture[]) => pictures.reduce((sum, p) => sum + p.jpeg.size, 0);
 
-/** `over`: the AI takes no more questions, so a failed one is not repeated. `busy`: it has asked for a pause. */
+/** `over`: the AI takes no more questions, so a failed one is not repeated. `busy`: it asks for a pause; throws when that has gone on too long. */
 type Line = { code: string; signal: AbortSignal; over: () => boolean; busy: () => void };
 async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], kits: Kits, hint: string, { code, signal, over, busy }: Line): Promise<T> {
   if (!pictures.length) throw new WatchError(UNREADABLE);
@@ -139,8 +139,9 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
       if (body?.code === "unusable" && (attempt || answer.status < 500)) throw new WatchError(failure, "unusable");
       if (answer.status < 500 && answer.status !== 429) throw new WatchError(failure);
       // Busy is not broken. A new AI account may only take so much a minute: wait as long as it says.
-      if (answer.status === 429 && turns++ < TURNS) {
+      if (answer.status === 429) {
         busy();
+        turns++;
         attempt--;
         pause = 1000 * Math.min(60, Math.max(Number(body?.wait) || 0, 2 ** turns)) * (1 + Math.random() / 4);
       }
@@ -182,6 +183,7 @@ export async function watchMatch(
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
   const remember = (question: string, answer: unknown) => {
+    busySince = null;
     paid.answers[question] = answer;
     keepPaid(paid);
   };
@@ -189,6 +191,7 @@ export async function watchMatch(
   let refused: WatchError | null = null;
   /** Fewer questions at a time while the AI is busy, and slowly more again. */
   let atOnce = AT_ONCE;
+  let busySince: number | null = null;
   let shown = 0;
   const progress = (fraction: number, doing: string) => onProgress?.((shown = Math.max(shown, fraction)), doing);
   const line: Line = {
@@ -196,6 +199,8 @@ export async function watchMatch(
     signal: stop.signal,
     over: () => !!refused,
     busy: () => {
+      busySince ??= Date.now();
+      if (Date.now() - busySince > BUSY_FOR) throw new WatchError("The AI has been busy for a long time. Try again later: it carries on where it stopped.", "full");
       atOnce = Math.max(1, atOnce - 1);
       progress(shown, "The AI is busy, waiting for its turn");
     },

@@ -15,7 +15,6 @@ export function questionsPerHour() {
   const n = Number(set);
   return set && Number.isFinite(n) && n >= 0 ? n : 400;
 }
-/** The setting that keeps the AI from watching matches, if any. Every match costs real money, so without an access code to ask for it stays off. */
-export const watchNeeds = () =>
-  ["ANTHROPIC_API_KEY", "VISION_ACCESS_CODE"].find((name) => !(process.env[name] || "").trim()) ?? (questionsPerHour() > 0 ? null : "WATCH_CALLS_PER_HOUR");
-export const aiWatches = () => !watchNeeds();
+/** The setting the AI needs before it can watch matches, if any is missing. Every match costs real money, so without an access code to ask for it stays off. */
+export const watchNeeds = () => ["ANTHROPIC_API_KEY", "VISION_ACCESS_CODE"].find((name) => !(process.env[name] || "").trim()) ?? null;
+export const aiWatches = () => !watchNeeds() && questionsPerHour() > 0;

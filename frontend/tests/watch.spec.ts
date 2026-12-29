@@ -412,13 +412,36 @@ test("a busy AI is waited for as long as it asks, and nothing is lost", async ({
 });
 
 test("what is wrong with the AI account is said, for the owner to put right", async ({ page }) => {
-  await ai(page, { fail: () => ({ status: 503, code: "off", detail: "This site's AI account has no credit left." }) });
+  let credit = false;
+  await ai(page, { fail: () => (credit ? null : { status: 503, code: "off", detail: "This site's AI account has no credit left." }) });
   await start(page);
   await expect(page.getByRole("alert").filter({ hasText: "no credit left" })).toBeVisible();
+  // Once it is, the same page goes on.
+  credit = true;
+  await page.getByRole("button", { name: "Watch the match for me" }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
 });
 
 test("a site without the AI says which setting its owner has to add", async ({ page }) => {
   await page.route("**/api/watch", (r) => r.fulfill({ json: { available: false, needs: "ANTHROPIC_API_KEY" } }));
   await page.goto("/reel");
   await expect(page.getByText(/For the owner: set ANTHROPIC_API_KEY in Vercel/)).toBeVisible();
+});
+
+test("an AI that stays busy is not waited for all night, and what it has seen is shown", async ({ page }) => {
+  await page.clock.install();
+  let busy = true;
+  const asked = await ai(page, { stretch: SHOTS, fail: (step) => (busy && step === "look" ? { status: 429, code: "retry", wait: 60 } : null) });
+  await start(page);
+  const ended = page.getByRole("alert").filter({ hasText: "busy for a long time" });
+  for (let minute = 0; minute < 20 && !(await ended.isVisible()); minute++) {
+    await page.waitForTimeout(150);
+    await page.clock.fastForward(76_000);
+  }
+  await expect(ended).toBeVisible();
+  await expect(page.getByText(/still has to look closely at 2 moments/)).toBeVisible();
+  expect(asked.filter((a) => a.step === "look").length).toBeLessThan(35);
+  busy = false;
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByText(/still has to look closely/)).toHaveCount(0, { timeout: 30_000 });
 });
