@@ -1214,7 +1214,8 @@ export function VisionReport({ jobId }: { jobId: string }) {
                       onTimeUpdate={(e) => {
                         const v = e.currentTarget;
                         setTime(v.currentTime);
-                        if (clipEnd.current !== null && v.currentTime >= clipEnd.current) {
+                        // Mid-seek the clock already shows where the viewer is going: onSeeking decides.
+                        if (!v.seeking && clipEnd.current !== null && v.currentTime >= clipEnd.current) {
                           clipEnd.current = null;
                           v.pause();
                           const k = reelRef.current;
