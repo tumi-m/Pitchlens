@@ -6,7 +6,7 @@ import { FootageRetention } from "./FootageRetention";
 export const metadata: Metadata = { title: "Privacy" };
 
 /** Who receives what, as the code does it (route.ts, server.py, gpu.py, balltrain.py,
- *  billing.py, app/api/infer, lib/firebase, globals.css): change this page with them. */
+ *  billing.py, app/api/infer, app/api/watch, lib/firebase, globals.css): change this page with them. */
 const PROCESSORS: [string, string][] = [
   ["Vercel", "Hosts this site. Every request, and every piece of an upload, passes through it on the way to the analysis server."],
   ["Railway", "Runs the analysis server, which stores your video, the analysis results, ball labels, venue setups and the billing ledger."],
@@ -16,6 +16,10 @@ const PROCESSORS: [string, string][] = [
   ],
   ["YouTube", "Only when you paste a YouTube link: the analysis server downloads that video from YouTube."],
   ["Roboflow", "Only when you choose AI frame inspection in manual review: six sample frames from your video, to detect players and the ball."],
+  [
+    "Anthropic",
+    "Only when you tap “Watch the match for me” in highlights: small pictures from your video, to find the goals, shots and possession. The video and its sound are not sent, and Pitchlens does not store the pictures. Anthropic may keep them for up to 30 days.",
+  ],
   ["Paystack", "At checkout: your email address and payment details. Card details are entered with Paystack, never on Pitchlens."],
   ["Firebase", "Only when sign-in is set up on this site: your email address, name and photo, for your account."],
   ["Google Fonts", "The site's fonts are loaded from Google on each page view."],

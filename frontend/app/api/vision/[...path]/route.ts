@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { timingSafeEqual } from "node:crypto";
+import { sameSecret } from "@/lib/server/guard";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -9,15 +9,6 @@ const OWNER = /^[a-f0-9]{32}$/;
 const OWNER_COOKIE = "pitchlens-vision-owner";
 // Vercel rejects function request bodies over 4.5 MB; the client sends 4 MB chunks.
 const MAX_CHUNK = 4.5 * 1024 * 1024;
-
-/** Spaces and line breaks around a code are never part of it: the site trims what
- * people type, and a value pasted into the hosting dashboard often carries a newline. */
-function sameSecret(given: string | null, expected: string) {
-  if (!given) return false;
-  const a = Buffer.from(given.trim());
-  const b = Buffer.from(expected.trim());
-  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
-}
 
 async function proxy(
   request: NextRequest,

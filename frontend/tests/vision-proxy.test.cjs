@@ -7,6 +7,10 @@ const ts = require('typescript');
 
 const source = fs.readFileSync(path.join(__dirname, '../app/api/vision/[...path]/route.ts'), 'utf8');
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+// The route's one local import, compiled the same way.
+const guard = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../lib/server/guard.ts'), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports: guard, require, Buffer });
 const OWNER = 'a'.repeat(32);
 const OTHER = 'b'.repeat(32);
 const ID = 'c'.repeat(32);
@@ -17,7 +21,7 @@ function setup(env = {}, worker) {
   const calls = [];
   const exports = {};
   const context = {
-    exports, require, Buffer, URL, URLSearchParams, Headers, Response,
+    exports, require: (name) => (name === '@/lib/server/guard' ? guard : require(name)), Buffer, URL, URLSearchParams, Headers, Response,
     process: { env: { VISION_SERVICE_URL: 'https://worker.example', VISION_SERVICE_TOKEN: 'fixture-token', VISION_ACCESS_CODE: 'fixture-access', ...env } },
     fetch: async (url, init) => {
       calls.push({ url, init });

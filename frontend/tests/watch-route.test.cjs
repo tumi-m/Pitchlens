@@ -1,0 +1,114 @@
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const ts = require('typescript');
+
+/** Loads the real route, the real SDK and the real answer shapes; only the AI's own server is a stand-in. */
+function load(file) {
+  const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText;
+  const exports = {};
+  new Function('exports', 'require', code)(exports, (name) =>
+    name.startsWith('@/') ? load(`${name.slice(2)}.ts`) : name === 'next/server' ? {} : require(name));
+  return exports;
+}
+const route = load('app/api/watch/route.ts');
+const CODE = 'fixture-access';
+let server;
+let asked = [];
+let reply;
+const answer = (value, stop = 'end_turn') => ({ status: 200, body: {
+  id: 'msg_1', type: 'message', role: 'assistant', model: 'fixture', stop_reason: stop, stop_sequence: null,
+  content: value === null ? [] : [{ type: 'text', text: JSON.stringify(value) }], usage: { input_tokens: 1, output_tokens: 1 },
+} });
+const GOAL = { what: 'goal', t: 12, team: 'A', sure: true };
+const quiet = { info: console.info, error: console.error };
+
+before(async () => {
+  server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => (body += d)).on('end', () => {
+      asked.push(JSON.parse(body));
+      res.writeHead(reply.status, { 'content-type': 'application/json', 'retry-after-ms': '1' }).end(JSON.stringify(reply.body));
+    });
+  });
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${server.address().port}`;
+  console.info = console.error = () => {};
+});
+after(() => { Object.assign(console, quiet); server.close(); });
+beforeEach(() => {
+  process.env.ANTHROPIC_API_KEY = 'fixture-key';
+  process.env.VISION_ACCESS_CODE = CODE;
+  asked = [];
+  reply = answer(GOAL);
+});
+
+const jpeg = (size = 40) => { const b = Buffer.alloc(size); b[0] = 0xff; b[1] = 0xd8; return new Blob([b], { type: 'image/jpeg' }); };
+async function post({ step = 'look', access = CODE, origin = 'https://pitchlens.example', times = [10, 12], pictures = [jpeg(), jpeg()], hint = 'people shouted here' } = {}) {
+  const form = new FormData();
+  form.set('times', JSON.stringify(times));
+  form.set('kits', JSON.stringify(['red shirts', 'blue shirts']));
+  form.set('hint', hint);
+  for (const p of pictures) form.append('picture', p, 'p.jpg');
+  const headers = { host: 'pitchlens.example' };
+  if (origin) headers.origin = origin;
+  if (access) headers['x-pitchlens-access'] = access;
+  const request = new Request(`https://pitchlens.example/api/watch?step=${step}`, { method: 'POST', body: form, headers });
+  // Request drops a Host header; the route only ever sees one that Next has kept.
+  const kept = new Headers(request.headers); kept.set('host', 'pitchlens.example');
+  const res = await route.POST({ headers: kept, nextUrl: new URL(request.url), signal: request.signal, formData: () => request.formData() });
+  return { status: res.status, body: await res.json() };
+}
+
+test('stays off until there is both a key to pay with and a code to ask for', async () => {
+  assert.equal((await route.GET().json()).available, true);
+  for (const name of ['ANTHROPIC_API_KEY', 'VISION_ACCESS_CODE']) {
+    const value = process.env[name];
+    delete process.env[name];
+    assert.equal((await route.GET().json()).available, false);
+    assert.equal((await post()).status, 503);
+    process.env[name] = value;
+  }
+  assert.equal(asked.length, 0);
+});
+
+test('nobody without the code, and no other site, can spend money here', async () => {
+  assert.deepEqual([(await post({ access: null })).status, (await post({ access: 'wrong' })).status], [401, 401]);
+  assert.deepEqual([(await post({ origin: 'https://evil.example' })).status, (await post({ origin: null })).status], [403, 403]);
+  assert.equal(asked.length, 0);
+});
+
+test('refuses what it did not ask for before paying for it', async () => {
+  assert.equal((await post({ step: 'anything' })).status, 404);
+  assert.equal((await post({ times: [1] })).status, 400);
+  assert.equal((await post({ pictures: [new Blob(['<svg/>']), jpeg()] })).status, 400);
+  assert.equal((await post({ hint: 'x'.repeat(301) })).status, 400);
+  assert.equal((await post({ times: Array(61).fill(1), pictures: Array(61).fill(jpeg()) })).status, 400);
+  assert.equal((await post({ pictures: [jpeg(4.5 * 1024 * 1024), jpeg()] })).status, 413);
+  assert.equal(asked.length, 0);
+});
+
+test('sends each picture after its time, and gives back the checked answer', async () => {
+  const { status, body } = await post();
+  assert.equal(status, 200);
+  assert.deepEqual(body, GOAL);
+  const content = asked[0].messages[0].content;
+  assert.deepEqual(content.map((c) => c.type), ['text', 'image', 'text', 'image', 'text']);
+  assert.deepEqual([content[0].text, content[2].text], ['10.0 s', '12.0 s']);
+  assert.match(content[4].text, /Team A wears: red shirts.*people shouted here/s);
+});
+
+test('says plainly whether trying again can help', async () => {
+  const error = (status, type) => ({ status, body: { type: 'error', error: { type, message: 'x' } } });
+  const codes = async (r) => { reply = r; const a = await post(); return [a.status, a.body.code]; };
+  assert.deepEqual(await codes(error(401, 'authentication_error')), [503, 'off']);
+  assert.deepEqual(await codes(error(400, 'invalid_request_error')), [503, 'off']);
+  assert.deepEqual(await codes(error(429, 'rate_limit_error')), [429, 'retry']);
+  assert.deepEqual(await codes(error(529, 'overloaded_error')), [502, 'retry']);
+  assert.deepEqual(await codes(answer(null, 'refusal')), [502, 'retry']);
+  assert.deepEqual(await codes(answer({ what: 'party' })), [502, 'retry']);
+});

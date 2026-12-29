@@ -1,6 +1,9 @@
-/** A match reel: moments a person tagged, and the clips they become. No server, no AI. */
+import type { Watched } from "./watched";
 
-export type MomentKind = "goal" | "chance" | "save" | "highlight";
+/** A match reel: moments, tagged by a person or found by the AI, and the clips they become. */
+
+/** "found": picked out by its noise, nobody has looked yet. "kept": looked at, worth showing, belongs to neither side. */
+export type MomentKind = "goal" | "chance" | "save" | "highlight" | "found" | "kept";
 export type Side = 0 | 1;
 export type Moment = {
   id: string;
@@ -11,7 +14,7 @@ export type Moment = {
   player: string;
 };
 /** `colours` are the two kits, as #rrggbb. `kickOff`: seconds into the video when play starts (left out: 0). */
-export type ReelMatch = { teams: [string, string]; colours: [string, string]; moments: Moment[]; kickOff?: number };
+export type ReelMatch = { teams: [string, string]; colours: [string, string]; moments: Moment[]; kickOff?: number; watched?: Watched };
 /** Colours may be left out: the defaults stand in. */
 export type ReelInput = Omit<ReelMatch, "colours"> & Partial<Pick<ReelMatch, "colours">>;
 
@@ -44,7 +47,12 @@ export const KINDS: { kind: MomentKind; label: string }[] = [
   { kind: "save", label: "Save" },
   { kind: "highlight", label: "Skill" },
 ];
-export const kindLabel = (kind: MomentKind) => KINDS.find((k) => k.kind === kind)!.label;
+export const kindLabel = (kind: MomentKind) =>
+  KINDS.find((k) => k.kind === kind)?.label ?? (kind === "found" ? "Found" : "Highlight");
+/** Whether anyone said which team this moment belongs to. */
+export const hasSide = (moment: Moment) => moment.kind !== "found" && moment.kind !== "kept";
+/** The score is only known once every found moment has been looked at: one of them may be a goal. */
+export const scoreKnown = (moments: Moment[]) => !moments.some((m) => m.kind === "found");
 
 /** People tag just after they see it: most of a clip is the build-up. */
 export const CLIP_BEFORE = 9;
@@ -99,7 +107,7 @@ export function shareSeconds(clips: Clip[], { replays = true, extras = true }: {
   if (!clips.length || !extras) return reelSeconds(clips);
   const again = replays ? clips.map(replayFor) : [];
   return (
-    OPENING_SECONDS + reelSeconds(clips) + CLOSING_SECONDS +
+    OPENING_SECONDS + reelSeconds(clips) + (scoreKnown(clips.flatMap((c) => c.moments)) ? CLOSING_SECONDS : 0) +
     again.reduce((sum, r) => sum + (r ? (r.to - r.from) * REPLAY_SLOWDOWN : 0), 0)
   );
 }
@@ -162,12 +170,15 @@ export function momentAt(clip: Clip, t: number): Moment {
   const reached = clip.moments.filter((m) => m.t <= t);
   return reached[reached.length - 1] ?? clip.moments[0];
 }
-export const captionOf = (moment: Moment, teams: [string, string]) =>
-  `${kindLabel(moment.kind)} · ${moment.player.trim() || teams[moment.side]}`;
+export const captionOf = (moment: Moment, teams: [string, string]) => {
+  const who = moment.player.trim() || (hasSide(moment) ? teams[moment.side] : "");
+  return moment.kind === "found" ? who : [kindLabel(moment.kind), who].filter(Boolean).join(" · ");
+};
 export const captionAt = (clip: Clip, t: number, teams: [string, string]) => captionOf(momentAt(clip, t), teams);
 
 /** Ready to paste into the team's group chat. */
 export function reelSummary({ teams, moments }: Pick<ReelMatch, "teams" | "moments">): string {
+  if (!scoreKnown(moments)) return `${teams[0]} v ${teams[1]}`;
   const [a, b] = finalScore(moments);
   const lines = [`${teams[0]} ${a}–${b} ${teams[1]}`];
   for (const side of [0, 1] as const) {
@@ -206,13 +217,19 @@ function readAll(): Saved {
 }
 
 /** The tags saved for this file, or null. Anything malformed is dropped. */
+function goodWatched(saved: unknown): Watched | undefined {
+  const w = saved as Watched | null | undefined;
+  const pair = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isFinite(n) && n >= 0);
+  return w && pair(w.ball) && pair(w.corners) && pair(w.freeKicks) && Number.isFinite(w.seen) ? w : undefined;
+}
+
 export function loadReel(key: string): ReelMatch | null {
   const saved = readAll()[key];
   if (!saved || !Array.isArray(saved.moments) || !Array.isArray(saved.teams)) return null;
   const moments = saved.moments.filter(
     (m) =>
       m && typeof m.id === "string" && Number.isFinite(m.t) && m.t >= 0 && (m.side === 0 || m.side === 1) &&
-      typeof m.player === "string" && KINDS.some((k) => k.kind === m.kind),
+      typeof m.player === "string" && (m.kind === "found" || m.kind === "kept" || KINDS.some((k) => k.kind === m.kind)),
   );
   // Tags saved before teams had colours have none.
   const colour = (side: Side) => {
@@ -221,7 +238,7 @@ export function loadReel(key: string): ReelMatch | null {
   };
   const at: unknown = saved.kickOff;
   const kickOff = typeof at === "number" && Number.isFinite(at) && at > 0 ? at : 0;
-  return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], colours: [colour(0), colour(1)], moments, kickOff };
+  return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], colours: [colour(0), colour(1)], moments, kickOff, watched: goodWatched(saved.watched) };
 }
 
 /** false when the browser refused to save (private window, storage full). */
