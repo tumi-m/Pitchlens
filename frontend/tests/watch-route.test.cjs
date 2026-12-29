@@ -32,7 +32,7 @@ before(async () => {
     let body = '';
     req.on('data', (d) => (body += d)).on('end', () => {
       asked.push(JSON.parse(body));
-      res.writeHead(reply.status, { 'content-type': 'application/json', 'retry-after-ms': '1' }).end(JSON.stringify(reply.body));
+      res.writeHead(reply.status, { 'content-type': 'application/json', 'retry-after-ms': '1', ...reply.headers }).end(JSON.stringify(reply.body));
     });
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -69,7 +69,8 @@ test('stays off until there is both a key to pay with and a code to ask for', as
   for (const name of ['ANTHROPIC_API_KEY', 'VISION_ACCESS_CODE']) {
     const value = process.env[name];
     delete process.env[name];
-    assert.equal((await route.GET().json()).available, false);
+    // Which setting is missing is said, never a value.
+    assert.deepEqual(await route.GET().json(), { available: false, needs: name });
     assert.equal((await post()).status, 503);
     process.env[name] = value;
   }
@@ -111,10 +112,12 @@ test('says plainly whether trying again can help', async () => {
   assert.deepEqual(await codes(error(400, 'invalid_request_error', 'Your credit balance is too low')), [503, 'off']);
   // The owner's own limit is spent: no use in asking again this month.
   assert.deepEqual(await codes(error(429, 'rate_limit_error', 'x', { error_code: 'enforced_spend_limit_reached' })), [503, 'off']);
+  assert.deepEqual(await codes(error(400, 'invalid_request_error', 'You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.')), [503, 'off']);
   // One unreadable picture must not end the whole match.
   assert.deepEqual(await codes(error(400, 'invalid_request_error', 'Could not process image')), [422, 'unusable']);
   assert.deepEqual(await codes(error(429, 'rate_limit_error')), [429, 'retry']);
-  assert.deepEqual(await codes(error(529, 'overloaded_error')), [502, 'retry']);
+  assert.deepEqual(await codes(error(529, 'overloaded_error')), [429, 'retry']);
+  assert.deepEqual(await codes(error(500, 'api_error')), [502, 'retry']);
   assert.deepEqual(await codes(answer(null, 'refusal')), [502, 'unusable']);
   assert.deepEqual(await codes(answer({ what: 'party' })), [502, 'unusable']);
 });
@@ -131,4 +134,21 @@ test('stops at the hourly limit, before paying', async () => {
   } finally {
     delete process.env.WATCH_CALLS_PER_HOUR;
   }
+});
+
+test('tells the person with the code what is wrong with the AI account', async () => {
+  const says = async (status, type, message, details) => { reply = { status, body: { type: 'error', error: { type, message, details } } }; return (await post()).body.detail; };
+  assert.match(await says(401, 'authentication_error', 'invalid x-api-key'), /key was not accepted.*ANTHROPIC_API_KEY/);
+  assert.match(await says(400, 'invalid_request_error', 'Your credit balance is too low to access the Anthropic API.'), /no credit left/);
+  assert.match(await says(402, 'billing_error', 'x'), /no credit left/);
+  assert.match(await says(400, 'invalid_request_error', 'You have reached your specified workspace API usage limits.'), /spending limit/);
+  assert.match(await says(429, 'rate_limit_error', 'x', { error_code: 'enforced_spend_limit_reached' }), /spending limit/);
+  assert.match(await says(400, 'invalid_request_error', 'In order to access this model, your organization or workspace must have data retention enabled.'), /data retention/);
+});
+
+test('a key pasted with a line break still works, and a pause the AI asks for is passed on', async () => {
+  process.env.ANTHROPIC_API_KEY = ' fixture-key\n';
+  assert.equal((await post()).status, 200);
+  reply = { status: 429, headers: { 'retry-after': '37' }, body: { type: 'error', error: { type: 'rate_limit_error', message: 'x' } } };
+  assert.equal((await post()).body.wait, 37);
 });

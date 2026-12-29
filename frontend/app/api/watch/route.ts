@@ -2,7 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { NextRequest } from "next/server";
 import { z } from "zod";
-import { aiWatches, questionsPerHour, sameSecret } from "@/lib/server/guard";
+import { aiWatches, questionsPerHour, sameSecret, watchNeeds } from "@/lib/server/guard";
 import { KIT_COLOURS } from "@/lib/reel/reel";
 import { SEEN } from "@/lib/reel/watched";
 
@@ -71,8 +71,9 @@ Decide what happened at this moment:
 Set "sure" to true for a goal only if you see the ball in the net, or if the players' reaction and the restart leave no other explanation.`;
 }
 
-const refuse = (status: number, detail: string, code?: string) =>
-  Response.json({ detail, code }, { status, headers: { "Cache-Control": "no-store" } });
+/** `wait`: seconds after which it is worth asking again. */
+const refuse = (status: number, detail: string, code?: string, wait?: number) =>
+  Response.json({ detail, code, wait }, { status, headers: { "Cache-Control": "no-store" } });
 
 /** Each running copy of the site counts for itself: the firm limit is the monthly spend limit of the AI account. */
 let hour = 0;
@@ -82,14 +83,24 @@ function overBudget() {
   if (now !== hour) [hour, asked] = [now, 0];
   return ++asked > questionsPerHour();
 }
-/** No question will be answered: no money left, a limit the owner set, or a model this account may not use. */
-const closed = (e: InstanceType<typeof Anthropic.APIError>) => {
-  const details = (e.error as { error?: { details?: { error_code?: string } } } | undefined)?.error?.details;
-  return [401, 402, 403, 404].includes(e.status ?? 0) || (e.status === 400 && /credit|billing|retention/i.test(e.message)) || /spend_limit_reached$/.test(details?.error_code ?? "");
-};
+/**
+ * Why no question will be answered at all, or null if asking again can help. Only someone with the access code
+ * gets to read it, so it can say what the owner has to do.
+ */
+function closed(e: InstanceType<typeof Anthropic.APIError>): string | null {
+  const code = (e.error as { error?: { details?: { error_code?: string } } } | undefined)?.error?.details?.error_code ?? "";
+  const says = (words: RegExp) => e.status === 400 && words.test(e.message);
+  if (/spend_limit_reached$/.test(code) || says(/usage limits/i))
+    return "The monthly spending limit of this site's AI account is used up. The owner can raise it in the Anthropic Console.";
+  if (e.status === 402 || says(/credit|billing/i)) return "This site's AI account has no credit left. The owner can add some in the Anthropic Console.";
+  if (e.status === 401) return "This site's AI key was not accepted. The owner has to check ANTHROPIC_API_KEY in Vercel, then redeploy.";
+  if (e.status === 403 || e.status === 404 || says(/retention/i))
+    return "This site's AI account may not use this AI model. The owner has to check the key's workspace and its data retention in the Anthropic Console.";
+  return null;
+}
 
 export function GET() {
-  return Response.json({ available: aiWatches() }, { headers: { "Cache-Control": "no-store" } });
+  return Response.json({ available: aiWatches(), needs: watchNeeds() }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: NextRequest) {
@@ -127,7 +138,7 @@ export async function POST(request: NextRequest) {
   if (overBudget()) return refuse(429, "The AI has watched a lot of football this hour. Try again in an hour: it carries on where it stopped.", "full");
 
   try {
-    const client = new Anthropic({ timeout: 130_000, maxRetries: 1 });
+    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY!.trim(), timeout: 130_000, maxRetries: 1 });
     const answer = await client.beta.messages.parse(
       {
         model: MODEL,
@@ -157,11 +168,13 @@ export async function POST(request: NextRequest) {
     return Response.json(answer.parsed_output, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     if (request.signal.aborted) return refuse(499, "Cancelled.");
-    if (e instanceof Anthropic.APIError && closed(e)) {
+    const shut = e instanceof Anthropic.APIError && closed(e);
+    if (shut) {
       console.error("watch: refused by the AI account", e.status, e.message);
-      return refuse(503, "Watching by AI is not working on this site right now.", "off");
+      return refuse(503, shut, "off");
     }
-    if (e instanceof Anthropic.RateLimitError) return refuse(429, "The AI is busy.", "retry");
+    if (e instanceof Anthropic.APIError && (e.status === 429 || e.status === 529))
+      return refuse(429, "The AI is busy.", "retry", Number(e.headers?.get("retry-after")) || undefined);
     if (e instanceof Anthropic.BadRequestError) {
       console.error("watch: question refused", e.message);
       return refuse(422, "The AI could not read these pictures.", "unusable");
