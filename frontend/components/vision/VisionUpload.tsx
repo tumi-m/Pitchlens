@@ -3,11 +3,10 @@ import { CreditNote } from "./CreditNote";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { Upload, ScanLine, Loader2, KeyRound } from "lucide-react";
+import { ChevronDown, Loader2 } from "lucide-react";
 import { inspectVideo, PreflightRejected, VideoPreflight } from "@/lib/review/preflight";
 import { clockTime } from "@/lib/review/vision";
 import { Navbar } from "@/components/ui/Navbar";
-import { AnimatePresence, motion } from "framer-motion";
 import { gradeFootage } from "@/lib/review/footageCheck";
 import {
   VisionHealth,
@@ -41,8 +40,8 @@ import {
   startUpload,
   subscribeUploads,
   uploadsVersion,
-  wakeLockSupported,
 } from "@/lib/review/uploadStore";
+import { wakeLockSupported } from "@/lib/wakeLock";
 import { etaSeconds, formatBytes, minutesAt10Mbit, percentLabel } from "@/lib/review/uploadProgress";
 
 /** Bytes as the size people see in Photos or Files ("1.5 MB", "820 MB", "2 GB"). */
@@ -356,43 +355,86 @@ export function VisionUpload({ onManual }: { onManual: () => void }) {
   }
   const unfinishedQuery = unfinished ? new URLSearchParams(unfinished.query) : null;
   const unfinishedStart = Number(unfinishedQuery?.get("start")) || 0;
+  const chosen = source === "youtube" || !!file;
+  const quality = check && {
+    great: ["Great footage", "bg-pitch-green text-pitch-black"],
+    good: ["Good footage", "bg-lime-400 text-pitch-black"],
+    limited: ["Limited footage", "bg-amber-400 text-pitch-black"],
+    poor: ["Poor footage", "bg-red-400 text-pitch-black"],
+  }[check.grade];
+  const picker = (label: string, className: string) => (
+    <label className={`${className} ${busy ? "opacity-50" : "cursor-pointer"} min-h-11 focus-within:ring-2 focus-within:ring-pitch-green`}>
+      {label}
+      <input
+        aria-label="Match video"
+        type="file"
+        accept="video/mp4,video/quicktime,.mp4,.mov"
+        disabled={busy}
+        className="sr-only"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          // A file over the limit stays selected: its length (once read) says how much fits.
+          if (!/\.(mp4|mov)$/i.test(f.name)) {
+            setFile(null);
+            setError("Choose an MP4 or MOV video.");
+            return;
+          }
+          setFile(f);
+          setTitle(f.name.replace(/\.(mp4|mov)$/i, ""));
+          setError("");
+          setEarlier(null);
+          setUnfinished(null);
+        }}
+      />
+    </label>
+  );
+  const where = hosted
+    ? `Uploaded to the Pitchlens analysis server${
+        // null: a current worker with retention off; undefined (an older worker) says nothing.
+        retention
+          ? `; footage deleted after ${retention}`
+          : health?.retentionHours === null
+            ? "; footage kept until you delete it"
+            : ""
+      }.`
+    : "Video stays on this computer.";
+  const failure = (
+    <>
+      {error && <p role="alert" className="rounded-xl border border-red-400/30 bg-red-400/10 p-4 text-sm text-red-200">{error}</p>}
+      {earlier && !busy && (
+        <div className="flex flex-wrap gap-3">
+          {earlierIsThisFile && (
+            <button type="button" className="pitch-button-primary min-h-11" onClick={continueUpload}>
+              Continue this upload
+            </button>
+          )}
+          <button type="button" className="pitch-button-secondary min-h-11" onClick={replaceEarlier}>
+            Cancel the earlier upload
+          </button>
+        </div>
+      )}
+    </>
+  );
   return (
     <>
       <Navbar />
       <main className="min-h-screen pt-28 pb-16 px-4">
-        <div className="max-w-3xl mx-auto space-y-7">
-          <div>
-            <p className="text-pitch-green text-xs tracking-widest uppercase mb-3">
-              Computer vision · {hosted ? "Pitchlens analysis server" : "Local processing"}
-            </p>
-            <h1 className="text-4xl font-bold mb-4">
-              Let the footage do the talking.
+        <div className="max-w-xl mx-auto space-y-6">
+          <div className="space-y-3">
+            <h1 className={`${chosen || busy ? "text-2xl" : "text-4xl"} font-bold leading-tight`}>
+              Get an AI report on your match
             </h1>
-            {/* On a phone the video picker belongs on the first screen: one line here. */}
-            <p className="text-pitch-muted sm:hidden">Upload a match and get its stats.</p>
-            <p className="text-pitch-muted hidden sm:block">
-              Detect players and the ball across the video, follow track IDs,
-              separate kit colours and find possible passes and changes of
-              possession automatically.
-            </p>
-          </div>
-          <div className="hidden sm:grid sm:grid-cols-3 gap-3">
-            {[
-              "Player + ball detection",
-              "Kit grouping + tracking",
-              "Evidence-linked analytics",
-            ].map((x) => (
-              <div key={x} className="glass-card p-4 text-sm">
-                <ScanLine size={19} className="text-pitch-green mb-3" />
-                {x}
-              </div>
-            ))}
+            {!chosen && !busy && (
+              <p className="text-pitch-muted leading-relaxed">
+                Upload the video and the computer follows both teams: how far they ran, who had the ball, and the
+                passes and shots it could find.
+              </p>
+            )}
           </div>
           {health && !available && (
-            <div
-              role="alert"
-              className="border border-amber-500/40 bg-amber-500/10 rounded-xl p-4 text-sm space-y-2"
-            >
+            <div role="alert" className="border border-amber-500/40 bg-amber-500/10 rounded-xl p-4 text-sm space-y-3">
               {health.code === "server-offline" ? (
                 <>
                   <p className="font-semibold">AI reports are offline right now.</p>
@@ -448,7 +490,7 @@ export function VisionUpload({ onManual }: { onManual: () => void }) {
                   <p>Manual review works meanwhile.</p>
                 </>
               )}
-              <button type="button" className="pitch-button-secondary" disabled={checkingServer}
+              <button type="button" className="pitch-button-secondary min-h-11" disabled={checkingServer}
                 onClick={() => setHealthAttempt((n) => n + 1)}>
                 {checkingServer ? "Checking connection…" : "Retry connection"}
               </button>
@@ -460,7 +502,7 @@ export function VisionUpload({ onManual }: { onManual: () => void }) {
             </p>
           )}
           {unfinished && unfinishedQuery && !file && !busy && source === "file" && (
-            <p role="status" className="border border-sky-400/40 bg-sky-400/10 rounded-xl p-4 text-sm" data-testid="unfinished-upload">
+            <p role="status" className="border border-pitch-green/40 bg-pitch-green/10 rounded-xl p-4 text-sm" data-testid="unfinished-upload">
               Unfinished upload: &quot;{unfinishedQuery.get("title") || unfinished.name}&quot;
               {unfinishedQuery.get("diagnostic") === "true"
                 ? `, test ${clockTime(unfinishedStart)}–${clockTime(unfinishedStart + 20)}`
@@ -468,519 +510,345 @@ export function VisionUpload({ onManual }: { onManual: () => void }) {
               . Choose the same video to continue.
             </p>
           )}
-          <div
-            role="tablist"
-            aria-label="Video source"
-            className="flex gap-1 p-1 rounded-xl border border-pitch-indigo-soft/30 bg-pitch-indigo-deep/40"
-          >
-            {(
-              [
-                ["file", "Upload a file"],
-                ["youtube", "YouTube link"],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                role="tab"
-                aria-selected={source === value}
-                disabled={busy || (value === "youtube" && testOnly)}
-                onClick={() => {
-                  setSource(value);
-                  setError("");
-                }}
-                className={`flex-1 py-2.5 rounded-lg text-sm font-medium ${source === value ? "bg-pitch-indigo-soft/50 text-pitch-white" : "text-pitch-muted"}`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          {source === "file" ? (
-          <label className={`block glass-card border-2 border-dashed p-10 text-center cursor-pointer transition-all duration-300 hover:-translate-y-0.5 hover:border-pitch-green/80 hover:shadow-[0_0_40px_-12px_rgba(46,204,113,0.5)] ${file ? "border-pitch-green/80 bg-pitch-green/5" : "border-pitch-green/40"}`}>
-            <motion.span
-              className="inline-block"
-              animate={file ? { scale: [1, 1.15, 1] } : { y: [0, -5, 0] }}
-              transition={file ? { duration: 0.4 } : { duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
-              key={file ? file.name : "idle"}
-            >
-              <Upload className="mx-auto text-pitch-green mb-4" />
-            </motion.span>
-            <span className="block font-semibold break-all">
-              {file ? file.name : running && active ? active.fileName : "Choose your match video"}
-            </span>
-            <span className="text-sm text-pitch-muted block mt-2">
-              MP4 or MOV (H.264/HEVC) · Up to {megabytes(maxBytes)} · upload the camera&apos;s original file ·{" "}
-              {hosted ? (
-                <>
-                  {/* null: a current worker with retention off; undefined (an older worker) says nothing. */}
-                  {`Uploaded to the Pitchlens analysis server${
-                    retention
-                      ? `; footage deleted after ${retention}`
-                      : health?.retentionHours === null
-                        ? "; footage kept until you delete it"
-                        : ""
-                  }`}
-                  {" · "}
-                  <Link href="/privacy" className="underline hover:text-pitch-white">
-                    Privacy
-                  </Link>
-                </>
-              ) : (
-                "Video stays on this computer"
-              )}
-            </span>
-            <input
-              aria-label="Video for computer vision"
-              type="file"
-              accept="video/mp4,video/quicktime,.mp4,.mov"
-              disabled={busy}
-              className="mt-5 max-w-full text-sm"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (!f) return;
-                // A file over the limit stays selected: its length (once read) says how much fits.
-                if (!/\.(mp4|mov)$/i.test(f.name)) {
-                  setFile(null);
-                  setError("Choose an MP4 or MOV video.");
-                  return;
-                }
-                setFile(f);
-                setTitle(f.name.replace(/\.(mp4|mov)$/i, ""));
-                setError("");
-                setEarlier(null);
-                setUnfinished(null);
-              }}
-            />
-            {hosted && (
-              <span className="text-xs text-pitch-muted block mt-3" data-testid="upload-permission">
-                Stored on Railway and analysed on Modal GPUs. Only upload footage you filmed or have permission to use.
-              </span>
-            )}
-          </label>
-          ) : (
-            <div className="glass-card p-6 space-y-4">
-              <label className="block text-sm">
-                YouTube video link
-                <input
-                  aria-label="YouTube video link"
-                  type="url"
-                  inputMode="url"
-                  placeholder="https://www.youtube.com/watch?v=…"
-                  className="pitch-input w-full mt-2"
-                  value={link}
-                  onChange={(e) => setLink(e.target.value)}
-                  disabled={busy}
+
+          {busy ? (
+            <div className="space-y-4" aria-live="polite">
+              {/* A refused code brings this page's own field back: the site-wide prompt stays away. */}
+              <span data-access-field hidden />
+              {preflight && <Frames preflight={preflight} />}
+              <p className="font-semibold break-all">
+                {source === "youtube" && !active ? "YouTube video" : file?.name ?? active?.fileName}
+              </p>
+              <div className="flex items-baseline justify-between gap-4">
+                <span className="flex items-center gap-2 text-sm text-pitch-muted">
+                  <Loader2 size={16} className="animate-spin" /> {phase}…
+                </span>
+                <span className="text-3xl font-bold tabular-nums">{percentText}</span>
+              </div>
+              <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-pitch-green transition-[width] duration-500"
+                  style={{ width: `${Math.max(2, total > 0 ? (sent / total) * 100 : 0)}%` }}
                 />
-              </label>
-              {link.trim() && !linkOk && (
-                <p className="text-sm text-red-300">
-                  Paste a link to a single YouTube video (youtube.com/watch?v=… or youtu.be/…).
+              </div>
+              {phase === "Uploading" && total > 0 && (
+                <p className="text-sm tabular-nums" data-testid="upload-bytes">
+                  {formatBytes(sent)} of {formatBytes(total)}
+                  {eta !== null ? ` · about ${Math.max(1, Math.round(eta / 60))} min left` : ""}
                 </p>
               )}
               <p className="text-sm text-pitch-muted">
-                The analysis server fetches the sharpest version up to 1080p that fits
-                (under {megabytes(maxBytes)}, up to three hours) — nothing is downloaded to your device. Public or
-                unlisted videos only. Best results: one fixed, high camera showing the
-                whole pitch, at 1080p.
+                {wakeLockSupported()
+                  ? "Keep this page open until the upload finishes; we keep the screen awake while it uploads."
+                  : "Keep this page open and the screen on until the upload finishes."}{" "}
+                After that the analysis runs on the server and you can leave.
               </p>
-              <label className="flex gap-3 items-start text-sm">
-                <input
-                  type="checkbox"
-                  className="mt-1"
-                  checked={rights}
-                  onChange={(e) => setRights(e.target.checked)}
-                  disabled={busy}
-                />
-                <span>
-                  I filmed this video or have the owner&apos;s permission to analyse it.
-                </span>
-              </label>
-            </div>
-          )}
-          {source === "file" && file && tooLarge && (
-            <div role="alert" className="border border-amber-500/40 bg-amber-500/10 rounded-xl p-4 text-sm space-y-1" data-testid="too-large">
-              <p className="font-semibold">
-                This video is {megabytes(file.size)}; this server accepts up to {megabytes(maxBytes)}.
-              </p>
-              {preflight && preflight.duration > 0 && (
-                <p>
-                  {(() => {
-                    // Minutes of this footage that fit, at this file's own bitrate.
-                    const minutes = maxBytes / (file.size / preflight.duration) / 60;
-                    return minutes < 1 ? "Less than a minute of it fits." : `About ${Math.floor(minutes)} minute${Math.floor(minutes) === 1 ? "" : "s"} of it fit.`;
-                  })()}
-                </p>
-              )}
-              <p>
-                In Photos, tap Edit, trim, then Save Video as New Clip; repeat for each part. iMovie can
-                also export at 720p.
-              </p>
-            </div>
-          )}
-          {source === "file" && checking && (
-            <p role="status" className="text-sm text-pitch-muted">
-              Checking the video on this device before upload…
-            </p>
-          )}
-          {source === "file" && previewFailed && !checking && (
-            <p
-              role="alert"
-              className="border border-amber-500/40 bg-amber-500/10 rounded-xl p-4 text-sm"
-            >
-              This browser could not decode the video, so the footage grade and the 20-second
-              test are unavailable here.{" "}
-              {testOnly
-                ? "This server cannot analyse full matches yet: export the video as an H.264 MP4 and choose it again to run the test."
-                : "The analysis server decodes files itself (H.264 and HEVC); you can still analyse the full match. If the server rejects it too, export it as an H.264 MP4."}
-            </p>
-          )}
-          <AnimatePresence>
-            {source === "file" && preflight && check && (
-              <motion.section
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                className="glass-card p-5 space-y-4"
-                aria-label="Video readiness"
-                aria-live="polite"
-              >
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <h2 className="font-semibold">Video checked on your device</h2>
-                    <p className="text-sm text-pitch-muted">
-                      {preflight.width} × {preflight.height} · {clockTime(preflight.duration)} · ball ≈{" "}
-                      {check.ballPixels}px wide · {file ? `${formatBytes(file.size)} to upload` : "No video uploaded yet."}
-                    </p>
-                    {file && file.size > 300 * 1024 * 1024 && (
-                      <p className="text-sm text-amber-200 mt-1">
-                        About {minutesAt10Mbit(file.size)} minutes on a 10 Mbit/s connection. Use Wi-Fi if you
-                        can; mobile data charges may apply.
-                      </p>
-                    )}
-                  </div>
-                  <span
-                    className="px-3 py-1 rounded-full text-sm font-bold shrink-0"
-                    style={{
-                      background:
-                        check.grade === "great"
-                          ? "#22c55e"
-                          : check.grade === "good"
-                            ? "#84cc16"
-                            : check.grade === "limited"
-                              ? "#f59e0b"
-                              : "#ef4444",
-                      color: "#0b0f1a",
-                    }}
-                  >
-                    {check.score}/100 · {check.grade}
-                  </span>
-                </div>
-                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                  <motion.div
-                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-sky-400"
-                    initial={{ width: 0 }}
-                    animate={{ width: `${check.score}%` }}
-                    transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
-                  />
-                </div>
-                <ul className="text-sm text-pitch-muted space-y-1">
-                  {check.notes.map((n) => (
-                    <li key={n}>· {n}</li>
-                  ))}
-                  {Math.min(check.width, check.height) <= 480 && !check.notes.some((n) => n.includes("size of a boot")) && (
-                    <li className="text-amber-200">
-                      · This looks like a reduced copy (shortest side {Math.min(preflight.width, preflight.height)}px): the ball is only about{" "}
-                      {check.ballPixels}px across, about the size of a boot, and is easily missed or
-                      confused. If you have the camera&apos;s original file (often 1080p), upload that
-                      instead: the ball is about three times larger and every frame is analysed at full
-                      resolution.
-                    </li>
-                  )}
-                  {check.grade === "great" && check.notes.length <= 1 && (
-                    <li>· One fixed, high camera showing the whole pitch gives the best results.</li>
-                  )}
-                </ul>
-                {!tooLarge && (
-                <>
-                <div className="grid grid-cols-3 gap-2">
-                  {preflight.samples.map((sample) => (
-                    <button
-                      key={sample.t}
-                      type="button"
-                      disabled={busy}
-                      className="text-xs text-left"
-                      onClick={() => {
-                        setStart(Math.max(0, Math.floor(sample.t)));
-                        setDiagnostic(health?.diagnostics === true);
-                      }}
-                    >
-                      {/* Native image: these are local canvas previews, not remote assets. */}
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={sample.image}
-                        alt={`Video sample at ${clockTime(sample.t)}`}
-                        className="rounded w-full"
-                      />
-                      Test from {clockTime(sample.t)}
-                    </button>
-                  ))}
-                </div>
-                <label className="flex gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    checked={shortTest}
-                    disabled={busy || !health?.diagnostics || testOnly}
-                    onChange={(e) => setDiagnostic(e.target.checked)}
-                  />
-                  <span>
-                    Only analyse a 20-second test
-                    <span className="block text-xs text-pitch-muted">
-                      {testOnly
-                        ? "The only analysis this server offers for now."
-                        : "After the test you can analyse the full match from its report, without uploading again."}
-                    </span>
-                  </span>
-                </label>
-                {!health?.diagnostics && (
-                  <p className="text-sm text-amber-200">
-                    This worker needs an update to support short tests. Submitting now analyses
-                    the full video.
-                  </p>
-                )}
-                {shortTest && (
-                  <label className="block text-sm">
-                    Test start (seconds)
-                    <input
-                      aria-label="Test start (seconds)"
-                      type="number"
-                      min="0"
-                      max={Math.max(0, Math.ceil(preflight.duration) - 1)}
-                      step="1"
-                      value={start}
-                      disabled={busy}
-                      className="pitch-input ml-3 w-28"
-                      onChange={(e) =>
-                        setStart(
-                          Math.max(
-                            0,
-                            Math.min(
-                              Math.ceil(preflight.duration) - 1,
-                              Math.floor(Number(e.target.value) || 0),
-                            ),
-                          ),
-                        )
-                      }
-                    />
-                  </label>
-                )}
-                <p className="text-xs text-pitch-muted">
-                  {Math.ceil(
-                    (shortTest ? Math.min(20, preflight.duration - start) : preflight.duration) *
-                      Number(fps),
-                  ).toLocaleString()}{" "}
-                  frames requested. The short test still transfers the file to the analysis
-                  server; only the selected section is analysed. Detection coverage is not an
-                  accuracy score.
-                </p>
-                </>
-                )}
-              </motion.section>
-            )}
-          </AnimatePresence>
-          <label className="block text-sm">
-            Match title
-            <input
-              aria-label="Analysis title"
-              className="pitch-input w-full mt-2"
-              maxLength={200}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              disabled={busy}
-            />
-          </label>
-          {needsCode && (
-            <label className="block text-sm">
-              <span className="flex items-center gap-2">
-                <KeyRound size={15} className="text-pitch-green" /> Access code
-              </span>
-              <input
-                ref={codeField}
-                aria-label="Access code"
-                data-access-field
-                type="password"
-                autoComplete="off"
-                className="pitch-input w-full mt-2"
-                value={code}
-                onChange={(e) => {
-                  setCode(e.target.value);
-                  // Saved as typed, so returning to a match page works without uploading.
-                  setCodeProblem(setVisionAccessCode(e.target.value) ? "" : ACCESS_CODE_CHARACTERS);
-                }}
-                disabled={busy}
-              />
-              {codeProblem && (
-                <span role="alert" className="text-xs text-red-300 block mt-1">
-                  {codeProblem}
-                </span>
-              )}
-              <span className="text-xs text-pitch-muted block mt-1">
-                Analysis runs on paid servers. Ask the Pitchlens owner for the code.
-              </span>
-            </label>
-          )}
-          {health?.creditsRequired && available && !shortTest && <CreditNote />}
-          <p className="text-sm text-pitch-muted">
-            {health?.gpu
-              ? "Analysis runs on a GPU (the first run of the day can take a few extra minutes to start). "
-              : testOnly
-                ? ""
-                : "On a CPU server, expect analysis to take about as long as the video or longer at the quick setting (a 4-core test took about 1.6 minutes per minute of footage; Balanced, which ball statistics need, takes about twice as long). "}
-            The report shows a live time estimate, and you can leave and come
-            back.{" "}
-            {/* What this job measures depends on whether the ball model runs. */}
-            {playerLoadOnly
-              ? "This job estimates how far each kit ran (camera pan removed). Possession and passes need the ball model: untick Player load only. A two-minute pitch setup (or a saved venue) adds heatmaps and positions. Speed and xG are not measured."
-              : "You get possession and passes automatically; a two-minute pitch setup (or a saved venue) adds shots, heatmaps and positions. Goals and shots are proposed for you to confirm, and the score comes from you. Speed and xG are not measured; running distance is a per-kit estimate."}
-          </p>
-          <div className="grid sm:grid-cols-2 gap-4">
-            <label className="text-sm">Footage type
-              <select className="pitch-input w-full mt-2" value={profile}
-                disabled={busy} onChange={(e) => setProfile(e.target.value)}>
-                <option value="small-ball" disabled={!profiles.includes("small-ball")}>Small ball / lightweight players · experimental</option>
-                <option value="broadcast" disabled={!profiles.includes("broadcast")}>
-                  Football-trained models · recommended
-                </option>
-                <option value="general">General people detector · indoor baseline</option>
-              </select>
-            </label>
-            <label className="text-sm">Analysis detail
-              <select className="pitch-input w-full mt-2" value={fps}
-                disabled={busy} onChange={(e) => setFpsChoice(e.target.value)}>
-                <option value="3">Quick · about 3 frames/sec · misses many passes and shots</option>
-                <option value="6">Balanced · about 6 frames/sec</option>
-                <option value="10">Detailed · about 10 frames/sec</option>
-              </select>
-            </label>
-          </div>
-          {source === "file" || source === "youtube" ? (
-            <label className="flex gap-2 text-sm">
-              <input type="checkbox" checked={playerLoadOnly} disabled={busy} onChange={(e) => setPlayerLoadOnly(e.target.checked)} />
-              Player load only: running distance per team, quicker. Possession, passes and shots need the ball model.
-            </label>
-          ) : null}
-          {source === "file" && profile !== "general" && !playerLoadOnly && <label className="flex gap-2 text-sm"><input type="checkbox" checked={adaptive} disabled={busy} onChange={(e) => setAdaptive(e.target.checked)} />Experimental faster ball search; compare a short test first.</label>}
-          <p className="text-xs text-pitch-muted">
-            Detailed takes about two-thirds more analysis time than Balanced.
-            The football-trained models come from Roboflow&apos;s football example (trained on broadcast matches); try the general detector if a small indoor venue gives poor results.
-          </p>
-          {error && (
-            <p role="alert" className="text-red-300">
-              {error}
-            </p>
-          )}
-          {earlier && !busy && (
-            <div className="flex flex-wrap gap-3">
-              {earlierIsThisFile && (
-                <button type="button" className="pitch-button-primary" onClick={continueUpload}>
-                  Continue this upload
+              {/* Once the video is being checked the analysis may already be running:
+                  the worker is asked to stop it, and a run it could not stop opens. */}
+              {running && (
+                <button onClick={() => active?.controller.abort()} className="pitch-button-secondary min-h-11">
+                  {phase === "Checking the video" ? "Cancel analysis" : "Cancel upload"}
                 </button>
               )}
-              <button type="button" className="pitch-button-secondary" onClick={replaceEarlier}>
-                Cancel the earlier upload
-              </button>
+              {failure}
             </div>
-          )}
-          {optionsChanged && !earlier ? (
-            // The same video as the unfinished upload, with other choices: continuing
-            // keeps what was sent; the new choices would start from the first byte.
-            <div className="grid sm:grid-cols-2 gap-3">
-              <button disabled={!available} onClick={continueUpload} className="pitch-button-primary w-full py-4">
-                Continue this upload
-              </button>
-              <button disabled={!available} onClick={() => submit()} className="pitch-button-secondary w-full py-4">
-                Start again with these options
-              </button>
-            </div>
-          ) : (
-          <button
-            disabled={!ready || !available || busy}
-            onClick={() => submit()}
-            className="pitch-button-primary w-full py-4"
-          >
-            {busy ? (
-              <>
-                <Loader2 size={18} className="animate-spin" />
-                {phase === "Uploading" ? `Uploading · ${percentText}` : `${phase}…`}
-              </>
-            ) : (
-              <>
-                Analyse video automatically <ScanLine size={18} />
-              </>
-            )}
-          </button>
-          )}
-          <AnimatePresence>
-            {busy && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="glass-card p-5 space-y-3 overflow-hidden"
-                aria-live="polite"
+          ) : !chosen ? (
+            <div className="space-y-5">
+              {picker("Choose match video", "pitch-button-primary w-full py-4 px-8 text-base")}
+              <button
+                className="pitch-button-secondary w-full min-h-12"
+                disabled={testOnly}
+                onClick={() => { setSource("youtube"); setError(""); }}
               >
-                <div className="flex items-baseline justify-between">
-                  <span className="text-sm text-pitch-muted">
-                    {phase === "Uploading"
-                      ? "Sending your video in secure 4 MB pieces"
-                      : `${phase}…`}
-                  </span>
-                  <span className="text-2xl font-black tabular-nums">{percentText}</span>
-                </div>
-                <div className="relative h-2.5 rounded-full bg-white/10 overflow-hidden">
-                  <motion.div
-                    className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-emerald-400 to-sky-400"
-                    animate={{ width: `${Math.max(3, total > 0 ? (sent / total) * 100 : 0)}%` }}
-                    transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-                  />
-                  <motion.div
-                    className="absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/40 to-transparent"
-                    animate={{ left: ["-35%", "110%"] }}
-                    transition={{ duration: 1.6, repeat: Infinity, ease: "linear" }}
-                  />
-                </div>
-                {phase === "Uploading" && total > 0 && (
-                  <p className="text-sm tabular-nums" data-testid="upload-bytes">
-                    {formatBytes(sent)} of {formatBytes(total)}
-                    {eta !== null ? ` · about ${Math.max(1, Math.round(eta / 60))} min left` : ""}
+                Use a YouTube link
+              </button>
+              {failure}
+              <div className="text-sm text-pitch-muted space-y-2">
+                <p>MP4 or MOV · Up to {megabytes(maxBytes)}. The camera&apos;s original file works best.</p>
+                <p>
+                  {where}{" "}
+                  {hosted && <Link href="/privacy" className="underline hover:text-pitch-white">Privacy</Link>}
+                </p>
+                {hosted && (
+                  <p data-testid="upload-permission">
+                    Stored on Railway and analysed on Modal GPUs. Only upload footage you filmed or have permission to use.
                   </p>
                 )}
-                <p className="text-xs text-pitch-muted">
-                  {wakeLockSupported()
-                    ? "Keep this page open until the upload finishes; we keep the screen awake while it uploads."
-                    : "Keep this page open and the screen on until the upload finishes."}{" "}
-                  After that the analysis runs on the server and you can leave.
+              </div>
+              {health?.creditsRequired && available && <CreditNote />}
+              {health?.code !== "server-offline" && (
+                <p className="border-t border-white/10 pt-5 text-sm text-pitch-muted">
+                  Just want the goals?{" "}
+                  <Link href="/reel" className="text-pitch-green font-medium hover:underline">Make match highlights</Link>, free and
+                  without uploading.
                 </p>
-                {/* Once the video is being checked the analysis may already be running:
-                    the worker is asked to stop it, and a run it could not stop opens. */}
-                {running && (
-                  <button
-                    onClick={() => active?.controller.abort()}
-                    className="pitch-button-secondary"
-                  >
-                    {phase === "Checking the video" ? "Cancel analysis" : "Cancel upload"}
+              )}
+            </div>
+          ) : (
+            <div className="space-y-6">
+              {source === "file" ? (
+                <section aria-label="Video readiness" aria-live="polite" className="space-y-3">
+                  {preflight && <Frames preflight={preflight} />}
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-semibold break-all">{file!.name}</p>
+                      <p className="text-sm text-pitch-muted tabular-nums">
+                        {preflight ? `${clockTime(preflight.duration)} · ${preflight.width} × ${preflight.height} · ` : ""}
+                        {formatBytes(file!.size)} to upload
+                      </p>
+                    </div>
+                    {quality && <span className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 ${quality[1]}`}>{quality[0]}</span>}
+                  </div>
+                  {checking && <p role="status" className="text-sm text-pitch-muted">Checking the video on this device…</p>}
+                  {preflight && check && (
+                    <ul className="text-sm text-pitch-muted space-y-1">
+                      {check.notes.map((n) => <li key={n}>{n}</li>)}
+                      {Math.min(check.width, check.height) <= 480 && !check.notes.some((n) => n.includes("size of a boot")) && (
+                        <li className="text-amber-200">
+                          This looks like a reduced copy: the ball is only about {check.ballPixels}px across, about the size
+                          of a boot. If you have the camera&apos;s original file, upload that instead.
+                        </li>
+                      )}
+                    </ul>
+                  )}
+                  {!tooLarge && file!.size > 300 * 1024 * 1024 && (
+                    <p className="text-sm text-amber-200">
+                      About {minutesAt10Mbit(file!.size)} minutes to upload on a 10 Mbit/s connection. Use Wi-Fi if you can;
+                      mobile data charges may apply.
+                    </p>
+                  )}
+                  {tooLarge && (
+                    <div role="alert" className="border border-amber-500/40 bg-amber-500/10 rounded-xl p-4 text-sm space-y-1" data-testid="too-large">
+                      <p className="font-semibold">
+                        This video is {megabytes(file!.size)}; this server accepts up to {megabytes(maxBytes)}.
+                      </p>
+                      {preflight && preflight.duration > 0 && (
+                        <p>
+                          {(() => {
+                            // Minutes of this footage that fit, at this file's own bitrate.
+                            const minutes = maxBytes / (file!.size / preflight.duration) / 60;
+                            return minutes < 1 ? "Less than a minute of it fits." : `About ${Math.floor(minutes)} minute${Math.floor(minutes) === 1 ? "" : "s"} of it fit.`;
+                          })()}
+                        </p>
+                      )}
+                      <p>
+                        In Photos, tap Edit, trim, then Save Video as New Clip; repeat for each part. iMovie can
+                        also export at 720p.
+                      </p>
+                    </div>
+                  )}
+                  {previewFailed && !checking && (
+                    <p role="alert" className="border border-amber-500/40 bg-amber-500/10 rounded-xl p-4 text-sm">
+                      This browser could not decode the video, so the 20-second test is unavailable here.{" "}
+                      {testOnly
+                        ? "This server cannot analyse full matches yet: export the video as an H.264 MP4 and choose it again to run the test."
+                        : "You can still analyse the full match: the server reads more formats. If it rejects the video too, export it as an H.264 MP4."}
+                    </p>
+                  )}
+                  {picker("Choose another video", "pitch-button-ghost -ml-5")}
+                </section>
+              ) : (
+                <section className="space-y-4">
+                  <label className="block text-sm">
+                    YouTube video link
+                    <input
+                      type="url"
+                      inputMode="url"
+                      placeholder="https://www.youtube.com/watch?v=…"
+                      className="pitch-input w-full mt-2"
+                      value={link}
+                      onChange={(e) => setLink(e.target.value)}
+                    />
+                  </label>
+                  {link.trim() && !linkOk && (
+                    <p className="text-sm text-red-300">
+                      Paste a link to a single YouTube video (youtube.com/watch?v=… or youtu.be/…).
+                    </p>
+                  )}
+                  <p className="text-sm text-pitch-muted">
+                    Public or unlisted videos, up to three hours. The server fetches it, so it uses none of your data.
+                  </p>
+                  <label className="flex gap-3 items-start text-sm min-h-11">
+                    <input type="checkbox" className="mt-0.5 size-5 accent-pitch-green shrink-0" checked={rights} onChange={(e) => setRights(e.target.checked)} />
+                    I filmed this video or have the owner&apos;s permission to analyse it.
+                  </label>
+                  <button className="pitch-button-ghost min-h-11" onClick={() => { setSource("file"); setError(""); }}>
+                    Upload a file instead
                   </button>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
-          <button
-            onClick={onManual}
-            disabled={busy}
-            className="text-sm text-pitch-muted underline"
-          >
-            Open manual review instead
-          </button>
+                </section>
+              )}
+
+              {!(source === "file" && tooLarge) && (
+                <>
+                  {source === "file" && preflight && health?.diagnostics && (
+                    <Choices
+                      legend="How much?"
+                      name="length"
+                      value={shortTest ? "test" : "full"}
+                      onChange={(v) => setDiagnostic(v === "test")}
+                      options={[
+                        { value: "test", label: "20-second test", note: "Check it works first. The full match follows without uploading again." },
+                        { value: "full", label: "Full match", note: testOnly ? "Not available on this server yet." : `All ${clockTime(preflight.duration)} of it.`, disabled: testOnly },
+                      ]}
+                    />
+                  )}
+                  <Choices
+                    legend="What do you want to know?"
+                    name="report"
+                    value={playerLoadOnly ? "load" : "ball"}
+                    onChange={(v) => setPlayerLoadOnly(v === "load")}
+                    options={[
+                      { value: "load", label: "How far we ran", note: "An estimate for each team. Quicker." },
+                      { value: "ball", label: "Ball and passes", note: "Possession, passes and shots, for you to check. Takes longer." },
+                    ]}
+                  />
+
+                  <details className="group border-y border-white/10">
+                    <summary className="flex items-center justify-between min-h-12 cursor-pointer text-sm font-medium list-none [&::-webkit-details-marker]:hidden">
+                      More options <ChevronDown size={18} className="text-pitch-muted transition-transform group-open:rotate-180" />
+                    </summary>
+                    <div className="space-y-4 pb-5">
+                      <label className="block text-sm">
+                        Match title
+                        <input className="pitch-input w-full mt-2" maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} />
+                      </label>
+                      {shortTest && preflight && (
+                        <label className="block text-sm">
+                          Test start (seconds)
+                          <input
+                            type="number"
+                            min="0"
+                            max={Math.max(0, Math.ceil(preflight.duration) - 1)}
+                            step="1"
+                            value={start}
+                            className="pitch-input w-full mt-2"
+                            onChange={(e) =>
+                              setStart(Math.max(0, Math.min(Math.ceil(preflight.duration) - 1, Math.floor(Number(e.target.value) || 0))))
+                            }
+                          />
+                        </label>
+                      )}
+                      <label className="block text-sm">
+                        Analysis detail
+                        <select className="pitch-input w-full mt-2" value={fps} onChange={(e) => setFpsChoice(e.target.value)}>
+                          <option value="3">Quick · misses many passes and shots</option>
+                          <option value="6">Balanced</option>
+                          <option value="10">Detailed · about two-thirds longer</option>
+                        </select>
+                      </label>
+                      <label className="block text-sm">
+                        Footage type
+                        <select className="pitch-input w-full mt-2" value={profile} onChange={(e) => setProfile(e.target.value)}>
+                          <option value="broadcast" disabled={!profiles.includes("broadcast")}>Football · recommended</option>
+                          <option value="general">People in general · try it for small indoor courts</option>
+                          <option value="small-ball" disabled={!profiles.includes("small-ball")}>Very small ball · experimental</option>
+                        </select>
+                      </label>
+                      {source === "file" && profile !== "general" && !playerLoadOnly && (
+                        <label className="flex gap-3 items-center text-sm min-h-11">
+                          <input type="checkbox" className="size-5 accent-pitch-green shrink-0" checked={adaptive} onChange={(e) => setAdaptive(e.target.checked)} />
+                          Faster ball search (experimental)
+                        </label>
+                      )}
+                    </div>
+                  </details>
+
+                  {needsCode && (
+                    <label className="block text-sm">
+                      Access code
+                      <input
+                        ref={codeField}
+                        data-access-field
+                        type="password"
+                        autoComplete="off"
+                        className="pitch-input w-full mt-2"
+                        value={code}
+                        onChange={(e) => {
+                          setCode(e.target.value);
+                          // Saved as typed, so returning to a match page works without uploading.
+                          setCodeProblem(setVisionAccessCode(e.target.value) ? "" : ACCESS_CODE_CHARACTERS);
+                        }}
+                      />
+                      {codeProblem && <span role="alert" className="text-xs text-red-300 block mt-1">{codeProblem}</span>}
+                      <span className="text-xs text-pitch-muted block mt-1">Ask the Pitchlens owner if you do not have it.</span>
+                    </label>
+                  )}
+                  {health?.creditsRequired && available && !shortTest && <CreditNote />}
+                  {failure}
+                  {optionsChanged && !earlier ? (
+                    // The same video as the unfinished upload, with other choices: continuing
+                    // keeps what was sent; the new choices would start from the first byte.
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <button disabled={!available} onClick={continueUpload} className="pitch-button-primary w-full py-4">
+                        Continue this upload
+                      </button>
+                      <button disabled={!available} onClick={() => submit()} className="pitch-button-secondary w-full py-4">
+                        Start again with these options
+                      </button>
+                    </div>
+                  ) : (
+                    <button disabled={!ready || !available} onClick={() => submit()} className="pitch-button-primary w-full py-4 text-base">
+                      Analyse match
+                    </button>
+                  )}
+                  <p className="text-sm text-pitch-muted">
+                    {health?.gpu
+                      ? "The first report of the day can take a few extra minutes to start. "
+                      : available && !shortTest
+                        ? "On this server a full match can take longer than the match itself. "
+                        : ""}
+                    You can leave once the upload is done. The numbers are estimates; you confirm the goals and the score.
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+          {!busy && (
+            <button onClick={onManual} className="text-sm text-pitch-muted underline min-h-11">
+              Open manual review instead
+            </button>
+          )}
         </div>
       </main>
     </>
+  );
+}
+
+/** Pictures from the chosen video, read on this device before anything is sent. */
+function Frames({ preflight }: { preflight: VideoPreflight }) {
+  return (
+    <div className="grid grid-flow-col auto-cols-fr gap-1 rounded-2xl overflow-hidden">
+      {preflight.samples.map((sample) => (
+        // Native image: these are local canvas previews, not remote assets.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img key={sample.t} src={sample.image} alt={`Your video at ${clockTime(sample.t)}`} className="w-full h-24 sm:h-28 object-cover" />
+      ))}
+    </div>
+  );
+}
+
+function Choices({ legend, name, value, onChange, options }: {
+  legend: string;
+  name: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string; note: string; disabled?: boolean }[];
+}) {
+  return (
+    <fieldset>
+      <legend className="font-semibold mb-3">{legend}</legend>
+      <div className="grid grid-cols-2 gap-2">
+        {options.map((o) => (
+          <label
+            key={o.value}
+            className={`${value === o.value ? "bg-white/15 ring-2 ring-inset ring-white/70" : "bg-white/5 hover:bg-white/10"} ${o.disabled ? "opacity-50" : "cursor-pointer"} rounded-xl p-4 transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-pitch-green`}
+          >
+            <input type="radio" className="sr-only" name={name} aria-label={o.label} checked={value === o.value} disabled={o.disabled} onChange={() => onChange(o.value)} />
+            <span className="block font-semibold">{o.label}</span>
+            <span className="block text-sm text-pitch-muted mt-1">{o.note}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   );
 }

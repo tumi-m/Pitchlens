@@ -1,7 +1,7 @@
 import type { EncodedPacket, InputAudioTrack, InputVideoTrack, VideoCodec } from "mediabunny";
 import { drawClosing, drawOpening, drawOverlay } from "./graphics";
 import {
-  CLOSING_SECONDS, DEFAULT_COLOURS, OPENING_SECONDS, REPLAY_SLOWDOWN, reelSeconds, replayFor, shareSeconds,
+  CLOSING_SECONDS, DEFAULT_COLOURS, OPENING_SECONDS, REPLAY_SLOWDOWN, reelSeconds, replayFor, scoreKnown, shareSeconds,
   type Clip, type ReelInput, type ReelMatch,
 } from "./reel";
 
@@ -141,7 +141,7 @@ export async function cutReel(
     const silent = sound?.silent;
     const extras = !sound || !!silent; // see takesExtras
 
-    const total = quality === "share" ? shareSeconds(clips, { replays, extras }) : reelSeconds(clips);
+    const total = quality === "share" ? shareSeconds(clips, { replays, extras, partial: match.partial }) : reelSeconds(clips);
     const report = (done: number) => onProgress?.(Math.min(1, done / total));
     let soundEnd = 0;
     let hasSound = false;
@@ -283,7 +283,7 @@ export async function cutReel(
         at += (replay.to - replay.from) * REPLAY_SLOWDOWN;
         await addSilence(at);
       }
-      if (extras) await card(drawClosing, CLOSING_SECONDS);
+      if (extras && scoreKnown(match)) await card(drawClosing, CLOSING_SECONDS);
     }
     if (at <= 0) throw new ReelError("No video was found at the tagged moments.");
     signal?.throwIfAborted();

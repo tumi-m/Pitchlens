@@ -1,5 +1,5 @@
 import {
-  captionOf, finalScore, flow, goalPop, inkOn, luminance, minuteOf, momentAt, scoreAt, scorersOf, shareLines,
+  captionOf, finalScore, flow, goalPop, hasSide, inkOn, luminance, minuteOf, momentAt, scoreAt, scoreKnown, scorersOf, shareLines,
   type Clip, type ReelMatch, type Replay, type Side,
 } from "./reel";
 
@@ -48,51 +48,54 @@ export function drawOverlay(
   ctx.textAlign = "left";
   const middle = margin + box / 2;
 
-  // The goal is already on the board when its replay runs: the score does not go back.
-  // One tagged at the very end can lie a hair after the clip's own end.
-  const score = scoreAt(match.moments, replay ? Math.max(clip.to, replay.goal.t) : t).join("–");
-  const goal = replay ? undefined : match.moments.filter((m) => m.kind === "goal" && m.t <= t).sort((a, b) => b.t - a.t)[0];
-  const pop = goal ? goalPop(t - goal.t) : 0;
-
-  ctx.font = font(700, size * 1.08);
-  // As wide as zeros: the bar must not shift when a 0 becomes a 1.
-  const cell = Math.round(ctx.measureText(score.replace(/\d/g, "0")).width + pad * 2);
-  ctx.font = font(600, size);
-  // Upright videos are narrow: the bar may fill the line, and the replay tag goes under it.
+  // Declared for the replay tag too, which sits under the bar on upright video.
   const upright = width < height;
-  const room = (width - margin * 2 - cell - (bar + pad * 2) * 2) * (upright ? 1 : 0.55);
-  // A short name leaves its room to a long one.
-  const needs = match.teams.map((name) => ctx.measureText(name).width);
-  const names = match.teams.map((name, i) => fit(ctx, name, Math.max(room / 2, room - needs[1 - i])));
-  const wide = names.map((name) => Math.round(ctx.measureText(name).width) + bar + pad * 2);
-  const scoreX = margin + wide[0];
-  const end = scoreX + cell + wide[1];
-  panel(margin, margin, end - margin);
-  stripe(ctx, match.colours[0], margin, margin, bar, box);
-  stripe(ctx, match.colours[1], end - bar, margin, bar, box);
-  ctx.fillStyle = "#fff";
-  ctx.fillText(names[0], margin + bar + pad, middle);
-  ctx.fillText(names[1], scoreX + cell + pad, middle);
+  if (scoreKnown(match)) {
+    // The goal is already on the board when its replay runs: the score does not go back.
+    // One tagged at the very end can lie a hair after the clip's own end.
+    const score = scoreAt(match.moments, replay ? Math.max(clip.to, replay.goal.t) : t).join("–");
+    const goal = replay ? undefined : match.moments.filter((m) => m.kind === "goal" && m.t <= t).sort((a, b) => b.t - a.t)[0];
+    const pop = goal ? goalPop(t - goal.t) : 0;
 
-  ctx.save();
-  ctx.translate(scoreX + cell / 2, middle);
-  ctx.scale(1 + pop * 0.26, 1 + pop * 0.26);
-  ctx.fillStyle = "#262b38";
-  ctx.fillRect(-cell / 2, -box / 2, cell, box);
-  let ink = "#fff";
-  if (goal && pop > 0) {
-    const flash = Math.min(1, pop * 1.5);
-    ctx.globalAlpha = flash;
-    ctx.fillStyle = match.colours[goal.side];
+    ctx.font = font(700, size * 1.08);
+    // As wide as zeros: the bar must not shift when a 0 becomes a 1.
+    const cell = Math.round(ctx.measureText(score.replace(/\d/g, "0")).width + pad * 2);
+    ctx.font = font(600, size);
+    // Upright videos are narrow: the bar may fill the line, and the replay tag goes under it.
+    const room = (width - margin * 2 - cell - (bar + pad * 2) * 2) * (upright ? 1 : 0.55);
+    // A short name leaves its room to a long one.
+    const needs = match.teams.map((name) => ctx.measureText(name).width);
+    const names = match.teams.map((name, i) => fit(ctx, name, Math.max(room / 2, room - needs[1 - i])));
+    const wide = names.map((name) => Math.round(ctx.measureText(name).width) + bar + pad * 2);
+    const scoreX = margin + wide[0];
+    const end = scoreX + cell + wide[1];
+    panel(margin, margin, end - margin);
+    stripe(ctx, match.colours[0], margin, margin, bar, box);
+    stripe(ctx, match.colours[1], end - bar, margin, bar, box);
+    ctx.fillStyle = "#fff";
+    ctx.fillText(names[0], margin + bar + pad, middle);
+    ctx.fillText(names[1], scoreX + cell + pad, middle);
+
+    ctx.save();
+    ctx.translate(scoreX + cell / 2, middle);
+    ctx.scale(1 + pop * 0.26, 1 + pop * 0.26);
+    ctx.fillStyle = "#262b38";
     ctx.fillRect(-cell / 2, -box / 2, cell, box);
-    ctx.globalAlpha = 1;
-    if (flash > 0.5) ink = inkOn(match.colours[goal.side]);
+    let ink = "#fff";
+    if (goal && pop > 0) {
+      const flash = Math.min(1, pop * 1.5);
+      ctx.globalAlpha = flash;
+      ctx.fillStyle = match.colours[goal.side];
+      ctx.fillRect(-cell / 2, -box / 2, cell, box);
+      ctx.globalAlpha = 1;
+      if (flash > 0.5) ink = inkOn(match.colours[goal.side]);
+    }
+    ctx.font = font(700, size * 1.08);
+    ctx.textAlign = "center";
+    ctx.fillStyle = ink;
+    ctx.fillText(score, 0, 0);
+    ctx.restore();
   }
-  ctx.font = font(700, size * 1.08);
-  ctx.textAlign = "center";
-  ctx.fillStyle = ink;
-  ctx.fillText(score, 0, 0);
-  ctx.restore();
 
   const moment = replay?.goal ?? momentAt(clip, t);
   const low = height - margin - box;
@@ -100,12 +103,14 @@ export function drawOverlay(
   const minute = minuteOf(moment.t, match.kickOff);
   const minuteWidth = Math.round(ctx.measureText(minute).width);
   const caption = fit(ctx, captionOf(moment, match.teams), width * 0.72 - minuteWidth - bar - pad * 3);
-  panel(margin, low, bar + pad * 3 + minuteWidth + ctx.measureText(caption).width);
-  stripe(ctx, match.colours[moment.side], margin, low, bar, box);
+  // No stripe and no words for what nobody has said.
+  const mark = hasSide(moment) ? bar : 0;
+  panel(margin, low, mark + pad * (caption ? 3 : 2) + minuteWidth + ctx.measureText(caption).width);
+  if (mark) stripe(ctx, match.colours[moment.side], margin, low, bar, box);
   ctx.fillStyle = MUTED;
-  ctx.fillText(minute, margin + bar + pad, low + box / 2);
+  ctx.fillText(minute, margin + mark + pad, low + box / 2);
   ctx.fillStyle = "#fff";
-  ctx.fillText(caption, margin + bar + pad * 2 + minuteWidth, low + box / 2);
+  if (caption) ctx.fillText(caption, margin + mark + pad * 2 + minuteWidth, low + box / 2);
 
   ctx.textAlign = "right";
   if (replay) {

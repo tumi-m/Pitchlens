@@ -4,7 +4,7 @@ import { ReelMaker } from "@/components/reel/ReelMaker";
 
 export const metadata: Metadata = {
   title: "Match highlights",
-  description: "Tag the goals in your match video and get a highlights video to share. Nothing is uploaded.",
+  description: "Turn your match video into highlights to share. The video stays on your device.",
 };
 
 export default function ReelPage() {

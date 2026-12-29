@@ -2,7 +2,10 @@ import Link from "next/link";
 import { ArrowRight, Film, Flag, Share2 } from "lucide-react";
 import { Navbar } from "@/components/ui/Navbar";
 import { LivePitch } from "@/components/vision/LivePitch";
+import { aiWatches } from "@/lib/server/guard";
+
 export default function HomePage() {
+  const ai = aiWatches();
   return (
     <>
       <Navbar />
@@ -19,9 +22,9 @@ export default function HomePage() {
                 <span className="text-pitch-green">ready for the group chat.</span>
               </h1>
               <p className="text-pitch-muted text-lg max-w-lg leading-relaxed mb-8">
-                Tag the goals in your match video and get one short highlights
-                video with the score on screen. It is free and nothing is
-                uploaded. Want more? Order an AI report on the same match.
+                {ai
+                  ? "Pick your match video. AI watches it and gives you the score, the stats and one short highlights video to share."
+                  : "Pick your match video. Pitchlens finds the loud moments, you say which were goals, and you get one short highlights video with the score on screen. It is free and nothing is uploaded."}
               </p>
               <div className="flex flex-wrap gap-3">
                 <Link href="/reel" className="pitch-button-primary py-3 px-6">
@@ -58,12 +61,14 @@ export default function HomePage() {
               {
                 icon: Film,
                 title: "Choose your video",
-                text: "Any match video on your phone or laptop, however long. It is read where it is, so a 3 GB recording costs you no data.",
+                text: "Any match video on your phone or laptop, however long. It stays on your device, so a 3 GB recording is never uploaded.",
               },
               {
                 icon: Flag,
-                title: "Tap the moments",
-                text: "Watch at up to 4× speed. Tap Goal, Chance, Save or Skill and add the player's name. The score keeps itself.",
+                title: ai ? "Let AI watch it" : "Check the moments",
+                text: ai
+                  ? "One tap. It finds the goals, shots, saves and corners, and asks you only when it is not sure of a goal."
+                  : "The loud moments are found for you. Say which were goals, and add a scorer's name if you like. The score keeps itself.",
               },
               {
                 icon: Share2,

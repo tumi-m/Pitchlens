@@ -7,12 +7,12 @@ import { AccessCodePrompt } from '@/components/vision/AccessCodePrompt';
 export const metadata: Metadata = {
   title: { default: 'Pitchlens', template: '%s | Pitchlens' },
   description:
-    'Computer-vision review of football footage: player and ball detection, kit grouping and evidence-linked pass candidates, plus manual tagging.',
+    'Turn your football match video into one short highlights video with the score, ready to share, or into a match report.',
   keywords: ['soccer analytics', 'five-a-side', 'football tracking'],
   openGraph: {
     title: 'Pitchlens',
     description:
-      'Computer-vision review of football footage: player and ball detection, kit grouping and evidence-linked pass candidates, plus manual tagging.',
+      'Turn your football match video into one short highlights video with the score, ready to share, or into a match report.',
     type: 'website',
     siteName: 'Pitchlens',
   },

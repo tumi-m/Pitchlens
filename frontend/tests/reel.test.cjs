@@ -206,3 +206,10 @@ test('long team names are written whole on both cards, inside the picture', () =
   const texts = draw('drawClosing', 720, 1280, { teams: ['W'.repeat(40), 'Mint'], colours: COLOURS, moments: [] });
   assert.ok(texts.some((t) => /^W+…$/.test(t.text)) && texts.every((t) => t.text === '0' || t.right <= 720));
 });
+
+test('a goal known only by its celebration gets a longer clip and no replay', () => {
+  const { clipsFor, replayFor } = load();
+  const [clip] = clipsFor([{ ...moment(100, 'goal', 0), after: true }], 200);
+  assert.deepEqual([clip.from, clip.to], [70, 105]);
+  assert.equal(replayFor(clip), null);
+});
