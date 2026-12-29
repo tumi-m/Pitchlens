@@ -1,127 +1,60 @@
-# Paystack preparation for South Africa
+# Paystack: selling match credits
 
-Updated 28 September 2026. **Sandbox only; no merchant account or keys supplied.**
+One credit is one AI report on a full match. Match highlights (`/reel`) and the
+20-second test are free. **No real Paystack transaction, sandbox or live, has been
+run yet:** no merchant account or key has been supplied. The tests use stand-ins.
 
-## What is implemented
+## Settings (vision worker, on Railway)
 
-Open `/billing` on the website. It shows a ZAR test amount, hosted Paystack
-checkout, server verification, the browser's test payment history and a sandbox
-credit balance. With no configuration it shows “Awaiting merchant setup” and
-never offers a payment. It is deliberately not advertised as a purchase plan.
+| Variable | Sandbox | Live |
+| --- | --- | --- |
+| `VISION_REQUIRE_CREDITS` | `1` | `1` |
+| `PAYSTACK_SECRET_KEY` | your `sk_test_…` key | your `sk_live_…` key |
+| `PAYSTACK_LIVE` | leave unset | `1` |
+| `PAYSTACK_PRICE_CENTS` | `9900` (R99) | your price in cents, 100 to 1,000,000 |
+| `PAYSTACK_CALLBACK_URL` | `https://pitchlens1.vercel.app/billing` | the same |
 
-- The worker sets the amount and currency. Browser-supplied prices are ignored.
-- Checkout initialization has an owner-scoped idempotency ID. A retry after a lost
-  browser response reuses the saved checkout; an uncertain provider initialization
-  remains pending and is not silently initialized a second time.
-- Redirects are restricted to `https://checkout.paystack.com`.
-- Returning to the callback does not prove payment. The server verifies the
-  reference, successful status, test domain, exact integer amount, ZAR currency,
-  customer email hash and provider transaction ID before crediting.
-- Webhooks require HMAC-SHA512 over the original request bytes. Browser verification
-  and webhook settlement share one database transaction. Unique order, transaction
-  and ledger constraints prevent duplicate credits, including concurrent delivery.
-- The worker refuses live keys. Sandbox credits have no cash value, do not unlock
-  analysis, and are not a commercial entitlement system.
+In the Paystack dashboard set the webhook URL, for test and live separately, to
+`https://pitchlens1.vercel.app/api/payments/paystack/webhook`.
 
-This follows Paystack's [accept-payment flow](https://paystack.com/docs/payments/accept-payments/),
-[verification API](https://paystack.com/docs/api/transaction/#verify) and
-[webhook signature guidance](https://paystack.com/docs/payments/webhooks/).
-Paystack's [API currency reference](https://paystack.com/docs/api/) specifies ZAR
-for South Africa, with amounts sent in cents.
+- With `VISION_REQUIRE_CREDITS` unset or `0`, analysis is free as before.
+- A live key without `PAYSTACK_LIVE=1` is refused, so a key pasted by mistake charges
+  nobody. `PAYSTACK_TEST_PRICE_CENTS` (the old name) still works in the sandbox only.
+- Never paste a key into chat or commit it. Vercel needs no Paystack key.
 
-## Configure after creating the merchant account
+## Prove it in the sandbox first
 
-1. Create your business's Paystack account and select South Africa. Obtain its
-   **test secret key** from the merchant dashboard. Do not paste it into chat,
-   commit it, or use a `NEXT_PUBLIC_` environment variable.
-2. On the **vision worker** (Railway), set these environment variables and redeploy:
+1. Set the sandbox column and redeploy. `/billing` shows the price and "Test mode".
+2. On `/upload` a full match says it needs a credit. Buy one with Paystack's test card.
+3. Start a match: the balance drops to 0. Cancel it: the credit comes back.
+4. Resend the webhook from Paystack's dashboard: the balance must not change.
+5. Refund the payment in full in Paystack: the credit goes and the payment reads
+   "Refunded". *The refund message's exact fields come from Paystack's documentation
+   and are unproven until this step passes.*
+6. Open the site in another browser and move the credit there with the receipt.
 
-   ```dotenv
-   PAYSTACK_SECRET_KEY=<your sk_test_ key>
-   PAYSTACK_CALLBACK_URL=https://pitchlens1.vercel.app/billing
-   PAYSTACK_TEST_PRICE_CENTS=1500
-   ```
+Then switch to the live column and repeat steps 2 to 5 once with your own card.
 
-   `1500` is an illustrative **R15 test amount**, not a selected selling price.
-   Choose a test amount between 100 and 1,000,000 cents. No amount is configured
-   by default. Both the secret and callback must be present for checkout to open.
-   Do not use the public key (`pk_test_`) or a live key (`sk_live_`).
-3. The website uses its existing server-only `VISION_SERVICE_URL`,
-   `VISION_SERVICE_TOKEN` and `VISION_ACCESS_CODE`. No Paystack key is needed on
-   Vercel. Checkout and verification require the pilot access code and the same
-   browser ownership capability as private vision data.
-4. In the Paystack dashboard's **test webhook** settings, use:
+## How it behaves
 
-   ```text
-   https://pitchlens1.vercel.app/api/payments/paystack/webhook
-   ```
+- The credit is taken when the analysis starts, once per match. A failed or
+  cancelled analysis gives it back. An analysis cut off by a redeploy keeps it, and
+  Retry uses it; deleting that match returns it. A new full re-analysis costs a credit.
+- A full match without a credit is refused before the upload starts.
+- Payment is confirmed by asking Paystack (reference, amount, currency, email, live or
+  test), never by the return address alone. Webhooks need a valid signature. A payment
+  can credit once, however often it is delivered.
+- Test and live money live in separate files: `billing-test.sqlite3` and
+  `billing-live.sqlite3` under `VISION_DATA_DIR`.
+- Credits belong to a browser. The Paystack reference plus the paying email moves them
+  to another one. Partial refunds and disputes are not automatic.
 
-   This endpoint accepts Paystack deliveries without browser cookies or the pilot
-   code. It forwards the exact signed bytes to the authenticated worker; the
-   worker validates the signature. It acknowledges only after the worker commits.
-   Invalid signatures are rejected; worker failures remain retryable. The normal
-   `/api/vision` browser proxy cannot relay webhook submissions.
-5. Visit `/billing` in the same browser used for the pilot. Set the pilot access
-   code if needed, use a test email, and open test checkout. Use the test payment
-   details supplied by Paystack on its hosted checkout page.
-6. Confirm the return shows one verified test payment and one sandbox credit.
-   Redeliver the event and reload the callback: the balance must remain one.
-   Verify the same result when closing checkout before returning, then checking
-   payment history after webhook delivery.
+## Before taking real money
 
-If you change the production domain, update the worker callback and provider
-webhook settings together. Use one environment's worker, key and callback per
-sandbox; do not mix preview and production configuration.
-
-## Persistence and recovery
-
-The worker stores `billing-test.sqlite3` under `VISION_DATA_DIR` using SQLite WAL
-and transactions. Mount that directory on persistent storage. It must survive
-worker restarts and redeploys. Use SQLite's online backup API or stop the worker
-before taking a consistent backup; copying the main file alone while WAL writes
-are active is not a complete backup. Test restoration before collecting money.
-
-The sandbox supports the current single-worker deployment. Do not add replicas
-with separate disks or put the SQLite database on a shared network filesystem.
-Move to a managed transactional database before a distributed paid service.
-
-Only hashed browser capabilities and email addresses are stored in the sandbox
-ledger; the email is sent to Paystack for initialization. Hashing is not account
-recovery or anonymisation. Clearing browser storage loses self-service access to
-that history. Real account/organization identity is required for live billing.
-Deleting a match does not delete payment records. No card details enter Pitchlens.
-
-If initialization times out, the order stays unconfirmed. Check it in payment
-history and the merchant dashboard before starting another attempt. Provider
-verification or an authenticated success webhook can settle it later even if the
-original initialization response was lost. Never manually change a balance to
-make the UI look successful. Unknown references and unrelated signed events are
-acknowledged without credits.
-
-## Validation and remaining live-launch work
-
-Automated tests use provider fixtures, including amount/currency/domain mismatch,
-wrong owner, malformed signatures, initialization failure, concurrent duplicate
-settlement, transaction reuse, raw-byte forwarding, blocked live keys and browser
-return handling. **No real Paystack sandbox transaction has been run yet** because
-no merchant account/test key is available. Complete steps 5–6 before claiming that
-provider integration is verified.
-
-Before enabling real money, implement and validate:
-
-- Durable customer/organization accounts, recovery and account-bound payment
-  history; migrate from browser capabilities.
-- A reviewed product/price catalogue and ZAR checkout terms. No subscription,
-  auto-renewal, VAT invoice or live price exists in this sandbox.
-- Analysis entitlement reservation, consumption and release on failure. The
-  sandbox balance must never be treated as a paid analysis entitlement.
-- Refunds, reversals, disputes, reconciliation jobs and a support/audit workflow.
-  These events currently do not alter sandbox balances; the implementation is
-  intentionally limited to successful test charges.
-- Production database backups and restore evidence, operational alerts, provider
-  timeout recovery, authenticated per-account limits and measured GPU costs.
-- Business activation, customer terms/privacy and retention decisions for the
-  South African launch, and the model/data and accuracy gates in RELEASE-GATES.md.
-
-Live support must be an explicit reviewed implementation with its own tests.
-Replacing a test key with a live key will **not** enable payments.
+- Back up `billing-live.sqlite3` (SQLite's online backup; do not copy the file alone
+  while the worker runs). It is the only record of who holds credits.
+- Publish terms and a refund policy with your business's name and contact details.
+- Settle the Ultralytics AGPL-3.0 question (DECISIONS.md): the AI report uses it, the
+  highlights do not. AGPL allows charging, but you must offer users the worker's source
+  code or buy a commercial licence.
+- Replace every secret that was on Railway in October 2026.

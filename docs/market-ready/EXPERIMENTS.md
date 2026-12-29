@@ -2,7 +2,327 @@
 
 Hypothesis, data, configuration, outcome, decision. Newest first.
 Development data only unless marked. Lines marked "held-out" (E8-E11,
-E15-E19) are Metrica game 2, run only after tuning on game 1 stopped.
+E15-E20, E22-E23) are Metrica game 2, run only after tuning on game 1 stopped.
+
+## E27 · GPU spend recorded per run and an optional daily budget (2026-10-15)
+- Problem: a GPU run left no cost trace. `status.json` had no duration, card or
+  cost, and the result's `performance.totalSeconds` leaves out container start,
+  imports, the weight copy, the download and compression. Failed, timed-out,
+  cancelled and CPU-takeover runs, and training, were invisible although Modal
+  billed them (three reproductions against the round-8 worker). The only
+  spend controls were `VISION_MAX_JOBS_PER_DAY` starts, one analysis at a time
+  and Modal time limits of 3-24 h per run.
+- Worst case under those controls (`worst_case.py`, COST.md prices with the
+  assumed 1.5 cores and 4 GiB; estimates): one analysis at a time all day
+  costs $21.65/day on an L4, $49.29 on an L40S and $97.25 on an H100, plus
+  training (2 site runs of up to 2 h on an L4: $3.61; operator runs uncapped).
+  Per run: a 20-second section could bill up to $2.71 on an L4 or $12.16 on an
+  H100 (the 3 h floor); 90 minutes at 1080p 10 fps up to $6.35 / $28.55.
+- Change: `modal_app.analyse` reports its phases on its last item (never in
+  result.json); `gpu.run_on_modal` times the run from the call to the app's
+  exit and hands a record (seconds, queueing, phases, estimated dollars, Modal
+  app id) to the worker however the run ends. The record goes to the job's
+  `status.json` (`gpuRuns`, stripped from the owner's view), to
+  `gpu-spend.json` (opened before the call, heartbeat every 30 s, closed with
+  the record, 8 days kept, a run open at a restart closed at its last
+  heartbeat plus 300 s) and to `/ops` → `gpuSpend`. Training is timed and
+  priced with `VISION_MODAL_TRAIN_GPU`. Apps are tagged `pitchlens-job` and
+  `pitchlens-kind` for Modal's billing report. `VISION_DAILY_GPU_BUDGET_USD`
+  refuses new GPU starts (a GPU-only analysis keeps its upload and its start;
+  sections fall back to the CPU; Retry, full re-runs and training answer 429
+  `gpu-budget`); uploads are never refused for it. Recording is best-effort:
+  a full volume or an unreadable ledger never stops a run (the budget then
+  fails open, with a warning). Estimate formula and reconciliation: COST.md.
+- Measured, locally on the CPU: `modal_app.analyse` run in-process through
+  `run_on_modal` on the 3-minute Tryzub clip (20-second section, 6 fps, no
+  ball model; `e2e_cost.py`): worker wall 29.5 s, imports 1.34 s, download
+  0.02 s for 7,378,217 B, engine 28.14 s, 72.6 vCPU-s, peak memory 1.23 GB.
+  A re-run of the shipped code on a busier machine: 37.2 s wall, engine
+  34.8 s, 87.8 vCPU-s, and no cost field in result.json. The queueing split assumes `/proc/uptime` inside Modal's sandbox is
+  the container's uptime; locally it is the host's, so queueing reads 0.
+- Not yet known: every dollar figure here is an estimate from list prices,
+  not reconciled with a Modal invoice, and no real L4 full match has been
+  recorded yet. Guards: `tests/test_gpu_cost.py`, the `/ops` key test.
+- Decision: adopt. Keep Modal's workspace spend limit as the backstop; the
+  daily budget can overshoot by at most one analysis plus one training run.
+
+## E26 · Goal areas and penalty arcs anchor line re-alignment on full-size pitches (2026-10-15)
+- Problem: `pitch.line_segments` drew the touchlines, goal lines, halfway
+  line, centre circle and penalty box, not the goal areas (5.5 x 18.32 m) and
+  penalty arcs painted on every full-size pitch. The line mask barely sees a
+  broadcast goal line (7-11% of its samples hit), so `align_to_lines` started
+  exactly at a correct manual calibration rotated the goal line onto the bright
+  board edge behind it and scored 0.52-0.62, above calibrate.build's 0.45 for
+  the once-a-second re-alignment on a moving camera.
+- Data: my manual calibrations of 4 broadcast frames from 2 clips (messi_00000,
+  iniesta_00000, _00072, _00144), at full resolution and at 640x360.
+  `align_hold.py` starts at the manual view; `align_test.py` applies 6 small
+  simulated camera moves per frame and resolution (48 trials).
+- Change: a law-standard box (at least 13 m deep and 35 m wide, never
+  seven-a-side's 9 x 18) also draws both goal areas and, when the spot plus
+  9.15 m reaches past the box, the arc's part outside it. Derived from the box,
+  so UI templates, stored calibrations and venues get them; every other
+  template draws exactly what it drew. The report overlay (`pitchLines`)
+  mirrors the rule. No new landmark names (31 would pass the 30-click limit).
+- Hold, counting a move as accepted when its score reaches 0.45: before, 4 of
+  8 cases moved more than 0.3 m (messi full 0.53 m; iniesta_00000 360p 0.51 m,
+  max 6.89; iniesta_00072 1.84 m, max 8.06, and at 360p 2.13 m, max 9.74).
+  After, 7 of 8 are declined or move at most 0.26 m; iniesta_00072 at 360p
+  still moves 1.68 m (max 8.15) at score 0.46. It is bistable: over 12
+  sub-sample placements of the arc samples it was accepted at 1.60-1.73 m in
+  6 (score 0.46-0.47) and declined in the rest. iniesta_00000 at 360p moves
+  0.53 m but at 0.39, which build declines.
+- Perturbations: median error 0.73 → 0.83 m before, 0.73 → 0.40 m after (p90
+  2.36 → 1.65 m; refinements worse than their start 22 → 12). Accepted
+  refinements 30 → 26, of which more than 1 m off 16 → 9; good corrections
+  (better than the start and within 1 m) 11 → 14. Wrong locks that remain:
+  at 360p iniesta_00000 4/6 accepted at 1.63-1.69 m and iniesta_00072 4/6 at
+  1.49-1.66 m; at full resolution one messi_00000 trial at 8.51 m (8.65 m
+  before).
+- Guard in build's non-strict branch, measured and not adopted. A tighter
+  `max_shift` for search 0 (14 px x height/360 instead of 60 px) cut the
+  accepted wrong locks 9 → 2 with all 14 good corrections kept, but the
+  simulated moves (4 px sigma, 2% zoom, 0.01 rad) cap the start error by
+  construction: the cost of refusing a larger genuine correction on a real
+  moving camera (the view then drifts until the next shot start or motion
+  gap) is unmeasured. Requiring the refined score to beat the start by up to
+  0.15 removed no wrong lock (they gain 0.2-0.3). calibrate.py is unchanged.
+- A synthetic regression (rendered penalty area, faint goal line, board edge
+  1.5-3 m behind) was tried and not committed: the old lines drifted more than
+  1 m in few views and the new ones did not reliably hold within 0.3 m.
+- Saved 11-a-side venues' `selfScore` was computed with the old lines, so a
+  venue check may now refuse one and ask for a new setup (fails safe).
+- Guards: `tests/test_pitch.py` (goal areas and arcs on law-standard boxes,
+  other templates unchanged), `frontend/tests/pitch-lines.test.cjs`.
+- Decision: adopt. The evidence is 4 broadcast frames from 2 clips; an
+  11-a-side moving-camera match with ground truth would settle the 360p cases.
+
+## E25 · Learned pitch keypoints as a suggested setup (2026-10-15)
+- Roboflow's 32-point pitch model (`football-pitch-detection.pt`, Drive id
+  1Ma5Kt86tgpdjCTKfum79YMgNnSjcoOyf from roboflow/sports
+  examples/soccer/setup.sh) could not be fetched because Google Drive is
+  blocked, so no SHA-256 is pinned. Stand-in: NBJW HRNet-W48 keypoints
+  (GPL-2.0, evaluation only, SV_kp SHA-256 7ea78fa7…5113).
+- Ground truth: my own manual calibrations of 4 UEFA broadcast frames
+  (residual 0.02-0.27 m; one, iniesta_00072, has a 7.16 px residual and
+  quality 'check').
+- RANSAC from confident keypoints plus gates: suggestions on 27/27 broadcast
+  frames at full resolution and 19/27 at 640x360 JPEG q60. Accuracy was
+  measured only on the 4 manual frames (6 with their 360p copies): median
+  0.12-0.34 m, p90 ≤0.71 m, max ≤1.61 m. The other 23 suggestions are
+  unverified.
+- Indoor Tryzub court, 98 frames: 0 suggestions at every threshold (never 6
+  agreeing keypoints).
+- Worst case, a small court labelled with standard ids (synthetic views):
+  naive gates accepted 34/40 seven-a-side, 29/40 futsal and 9/40 five-a-side
+  views, all 1.7-3.4x too large. With per-line paint evidence (at most 1
+  predicted line without paint, at least 2 lines of one penalty-area structure
+  painted) and the players' median height within 1.2-2.5 m: 0/600. Fitting
+  the lens term on 6-15 keypoints gave k1 from -0.13 to +0.12 and 3.7 m
+  players, so suggestions use no distortion.
+- CPU: 4.6 s per frame (HRNet-W48 at 960x540, 4 threads).
+- Decision: not adopted (licence, weights unavailable, no gain on small-sided
+  courts). The prototype is not committed. Before adopting: (1) download the
+  Roboflow weights where Drive works and pin the SHA-256 in
+  setup_football.MODELS; (2) check the real model on frames with known
+  calibration, including what indices 10/11/18/19 mean; (3) offer it only for
+  law-standard boxes (areaDepth about 16.5 and areaWidth about 40.32, or
+  length ≥ 90 m), never seven-a-side; (4) make backend validate_request and
+  the frontend landmarks() mirror accept goal-area names, so a suggestion
+  carries at least 4 clickable points (today 2-6 per frame); (5) get legal
+  review if any GPL code or ideas are involved. Only ever offer it as a
+  suggestion the owner confirms.
+
+## E24 · Owner team fix by tapped crops (2026-10-15)
+- Problem: when kit clustering picks the wrong colour group, the owner could
+  not fix it. The kit panel only took names, and review's "Other team" flips
+  one event at a time and cannot recover events that were never detected.
+  Clustering-failure case, Tryzub on engine 2.7 (k=4, analytics version 12):
+  Kit B #262124 was spectators, so Kit B passed 0 times against 6, possession
+  read 78.7/21.3 and Kit B "ran" 250.7 m (the spectators). E22 fixes Tryzub
+  itself; this is the fallback for clips where clustering still fails (which
+  of the 4 clusters becomes Kit B still depends on cluster size, E22).
+- Change: GET /jobs/{id}/teams offers up to 4 crops per group from the 150
+  ball-label frames (no new image endpoint): per kit, one per track, the tracks
+  whose median colour sits nearest the kit's median, boxes at least 9% of the
+  frame height; unsorted players spread over colour (farthest point), starting
+  from the densest unsorted colour, so a missing kit shows first. The owner
+  taps a crop and says which team. POST /teams takes each tapped track's
+  median kit colour (at least 3 detections) as a reference, refuses two
+  references closer than 25 in plain LAB (E22's gate), and relabels every
+  stored detection with the engine's own assign_team and vote_teams. Index 0
+  stays the engine's Kit A (align_to_reference); a crosswise answer returns
+  `swapped` and the site swaps the names. Metrics are recomputed and
+  result.json rewritten, which invalidates the cached analysis. The engine's
+  labels are kept per detection on the first fix, for undo.
+- Design, on the 2.7 result (analytics version 12, the round's research): one
+  clear crop per kit (track median within 15 of its kit's median) put 97% of
+  green detections in the right team (97.4% at worst over 10 picks), passes
+  [6-7, 4], possession 53.2/46.8, Kit B distance 959.7 m. A tap on any red or
+  green track measured much worse (red 63.5% and spectators 31% correctly
+  unlabelled at worst), so only crops nearest a group median are offered.
+  Not adopted: refining both references on the whole match (green 90.7%);
+  6 colour clusters for the owner to mark (the referee became Kit B 45% of
+  the time); a referee crop (no measured benefit).
+- Through the shipped endpoints (pipeline 2.8 rules, analytics version 13,
+  no pitch setup, label frames extracted from the clip). 2.7 result: crops
+  offered Kit A 4 red players, Kit B 4 spectators, unsorted green, dark, red,
+  yellow referee (checked on a contact sheet). Tapping the first red player
+  and the green one: green detections right 6.8% → 95.8%, red 91.7% → 98.5%,
+  spectators unlabelled 4.5% → 95.6%, referee 100% → 99.8%; passes [4, 0] →
+  [4, 5], interceptions [0, 1] → [1, 1], possession 72.2/27.8 → 57.9/42.1,
+  Kit B distance 250.7 → 960.1 m. 0.5 s per fix on the 3-minute clip; about
+  5.6 s on the owner's 37-minute match, analysis included. 2.8 result
+  (`tz-patched`, clustering right): neutral; green 96.0% → 96.2%, red 99.5% →
+  99.2%, passes [4, 6] → [4, 5], possession 58.8/41.2 → 57.9/42.1, Kit B
+  distance 975.2 → 950.2 m.
+- Faithfulness: relabelling from the engine's own stored kit colours with the
+  same calls reproduces 99.77% of the engine's labels on Tryzub 2.8
+  (10116/10139) and 99.89% on the owner's match (101772/101887); the rest are
+  detections whose role was corrected after the engine labelled them. Undo
+  restores every label (10221/10221).
+- Guards: `tests/test_team_fix.py`; the proxy and report tests.
+- Decision: adopt as the owner's fallback. Persisting the owner's references
+  across reruns is out of scope ("Analyse again" re-clusters).
+
+## E23 · A kit-less player at the ball makes the frame unknown (2026-10-15)
+- Problem: only labelled players could control the ball. When the dribbler's
+  kit label dropped out for a frame or two, the nearest labelled player (often
+  an opponent marking him) took the ball, and gave it back a frame later.
+  Repro (`_kitless_dribble`): tackles by team 1 at 1.2 s and team 0 at 1.6 s,
+  possession 2.8/0.4 s; interceptions instead without a pitch setup.
+- Change: a player or keeper without a kit label still competes for the ball;
+  when he is nearest, the frame's state is unknown, which neither ends nor
+  confirms a control (like an unseen ball). Image-space ambiguity stays
+  "loose". ANALYTICS_VERSION 13.
+- Outcome: the repro has no events and possession 3.2/0.0 s. Real results:
+  Tryzub 16 of 233 control frames become unknown (15 of 211 calibrated), the
+  owner's match 3 of 1252. Tryzub passes 45 → 39, interceptions 23 → 20
+  (calibrated 41 → 35, 20 → 17).
+- Held-out game 2 (verifier, 18 paired configurations): pass F1 +0.018 (better
+  in 18/18), pass recall +1.4 points (18/18), passComplete F1 +0.015, turnover
+  F1 +0.011 (14/18), interception F1 +0.007 (16/18), possession agreement +0.8
+  points (16/18).
+- Rejected: a separate "unlabelled" state (pass recall -1.3 points on the
+  broadcast-style camera).
+- Guards: `test_a_kitless_frame_of_the_player_on_the_ball_does_not_hand_it_to_his_marker`.
+- Decision: adopt.
+
+## E22 · Kit colour compared with lightness down-weighted (2026-10-15)
+- Problem: in plain LAB, lightness decided the team. Owner's match: the light
+  kit reads L 180 in the middle of the picture and ~100 at the edges with a/b
+  nearly unchanged, so 43% of edge light-kit detections went to Kit A and the
+  red centre was pulled to a* ~161. Tryzub: k=4 split mint by lightness and
+  made the spectators Kit B (#262124). And vote_teams gave a decided track's
+  kit to observations whose own colour was neither kit (the referee).
+- Change: KIT_WEIGHTS [0.35, 1, 1] in KMeans and in assignment (nearest kit
+  under 40, margin over 8; rejected = too far from both or the wrong hue);
+  the vote keeps rejected observations unknown. The separation gate stays in
+  plain LAB (≥25): the weighted gate refused white/light grey and green/mint,
+  which the old code labels, and a refusal loses the whole match's team
+  stats. Pipeline local-vision-2.8.
+- Owner's match, re-tracked: tracks 2125 → 1929, interceptions 120 → 111,
+  completed passes 116 → 119, possession 59.7/40.3 → 53.0/47.0, pass share
+  55.9/44.1 → 49.6/50.4. Jersey-chroma check: same-colour interceptions
+  16 → 3, cross-colour passes 8 → 1. Edge light-kit detections labelled Kit A
+  52.7%/51.2% → 0.2%/8.5% (verifier 0%); frames with more than 7 players on
+  one team 382 → 103. The vote rule changed no owner event (511 more unknown
+  detections).
+- Tryzub (replay with real calibration features): Kit B #262124 → #68966f,
+  possession 82.9/17.1 → 55.3/44.7, passes by team [6, 0] → [5, 6]; 11 passes
+  (7 complete) and 4 interceptions, all kit-consistent on contact sheets;
+  yellow-referee detections labelled Kit B 130 → 0.
+- Held-out game 2 with synthetic shading (lightness 1.0 → 0.5 across the
+  pitch): wrong-team detections 4.1% → 0.0%, possession agreement 0.866 →
+  0.889, share error 4.0 → 1.1 points, turnover F1 0.232 → 0.264,
+  interception F1 0.192 → 0.203; white/navy and white/black within 0.15%;
+  white/grey 7.6% → 7.2%.
+- Not adopted: chroma only (cannot separate kits that differ only in
+  lightness); a full-covariance GMM (38% of edge detections still wrong);
+  vote weighting, smoothing or "unknown" for undecided tracks (after the
+  change only 0.41% of labelled detections disagree with their track).
+- Open risk: which of the 4 clusters becomes the second kit still depends on
+  cluster size (Tryzub: mint 87 against spectators 76), and an older 2.1 run
+  of the same clip picked green, so a crowded sideline could still win.
+  Possible follow-up: prefer clusters spread over the pitch. The owner's team
+  fix (E24) is the fallback.
+- Guards: `tests/test_kit_teams.py`.
+- Decision: adopt.
+
+## E21 · Inference overlapped with tracking; fewer per-frame CPU steps (2026-10-14)
+- Problem: run_video decoded a batch, ran the player and ball models, then did
+  all of the batch's per-frame CPU work before decoding the next, so GPU and
+  CPU time added up. The owner's 37:34 match on a Modal L4 (`performance` in
+  the owner's export `pitchlens-vision (8).json`): 989.2 s = model stages
+  659.4 s (players 354.3, ball 305.1) + about 305 s of per-frame CPU work while
+  the GPU waits + about 25 s of setup and ball recovery. Three smaller costs:
+  numpy's bundled OpenBLAS (4 threads) woke its pool for each of the Kalman
+  filter's 4x4 inversions (about 15 per frame) and the threads busy-waited
+  (112.4 s of process CPU for 32.0 s of wall time; 32.3 s with one thread, same
+  output); pitch_colour converted the whole frame to LAB to keep one surface
+  pixel in 17 (4.9 ms per 360p frame, 33.3 ms per 1080p frame, single-threaded
+  as the engine runs OpenCV); and per-frame work was repeated (two grey
+  conversions, a second identical dilation, np.percentile partitioning 230k
+  pixels for one value, the tracker rebuilding boxes and centres for each of
+  126k track x detection pairs).
+- Change: the model calls for batch n run on a helper thread while batch n-1
+  is tracked (one batch in flight; adaptive ball search stays on the tracking
+  thread). `VISION_PIPELINE` is on by default only with CUDA: on the CPU it
+  measured neutral, and on Apple MPS (both models at once in adaptive mode) it
+  is untested; `1` forces it on, `0` off. run_video limits BLAS to one thread,
+  and both images set `OPENBLAS_NUM_THREADS=1`, which also covers pitch setup.
+  pitch_colour converts only the sampled pixels; one grey frame per frame and
+  the dilated surface are shared; a 256-bin histogram replaces np.percentile
+  (it mirrors numpy 1.26's `_lerp`; numpy is pinned below 2.0); the tracker
+  builds each track's and each detection's arrays once.
+- Measured on this 4-vCPU host with the owner's GPU timings emulated: Tryzub,
+  900 frames, 88.9 → 58.7 s (1 core 85.1 → 57.9 s; 2 cores 83.6 → 58.2 s). A
+  replay that holds the GIL as the real model call does, 200 real frames:
+  20.2 → 15.8 s. BLAS: process CPU 112.4 → 32.3 s for the same wall time.
+  pitch_colour 4.9 → 1.05 ms (360p) and 33.3 → 7.2 ms (1080p). result.json
+  identical in every mode (pipeline on and off, exhaustive and adaptive ball
+  search; `tests/test_engine_speed.py`), and on 60 s of the Tryzub match with
+  real CPU inference: the pre-change engine, `VISION_PIPELINE=0` and `=1`
+  agree key by key apart from `performance`.
+- Projected, not measured: the owner's match in about 685-700 s instead of
+  989 s on L4, so engine GPU time falls from about $0.234 to about $0.16 per
+  40-minute match at $0.000222/s. Confirm with one real Modal L4 run
+  (compare `performance.totalSeconds` with the summed inference seconds)
+  before quoting it elsewhere; if the real gain is clearly smaller, consider
+  reserving `cpu=2` on the Modal function. Costs: docs/COST.md.
+- Decision: adopt, on by default with CUDA.
+  `test_histogram_percentile_matches_numpy_bit_for_bit` guards the percentile.
+
+## E20 · Control needs two sightings at every sampling rate (2026-10-14)
+- Problem: control_spells asked for max(2, ceil(0.3 s x rate)) sightings: 2
+  at 5-6 fps, 3 at 8.33-10 fps and 4 at 12.5 fps. A bursty low-resolution
+  ball is seen at the feet once or twice, so the dearer Detailed preset
+  (8.33 fps on 25 fps video, about 10 on 30 fps; about two-thirds more GPU
+  time than Balanced) discarded short controls and found fewer passes. In
+  owner-like Metrica runs, paired against 5 fps, 8.33 fps scored pass F1 0.03
+  to 0.06 lower and coverage 1-3 points lower.
+- Setup: owner-like Metrica: a 40% bursty ball on a 25 Hz chain, subsampled to
+  each rate; 20% of fragments given the wrong kit; the true rate given to the
+  analytics; possession scored on all sequences, not the report's list capped
+  at 400; 3 seeds; calibrated and uncalibrated, game 1 and held-out game 2.
+- Change: `minControlSamples` = 2 at every rate (`minControlSeconds` removed).
+- Outcome, held-out game 2 calibrated: pass F1 at 8.33 fps 0.709 ± 0.011
+  against 0.644 at 5 fps (paired +0.065 ± 0.026); +0.100 at 12.5 fps.
+  Uncalibrated +0.022. Game 1: +0.060 calibrated, +0.025 uncalibrated.
+  Interceptions +0.01 to +0.07 F1, coverage +2 to +4 points, agreement roughly
+  unchanged. The gain is recall (0.45 → 0.61) at unchanged precision (0.74
+  calibrated; 0.654 → 0.643 uncalibrated).
+- Independent repro (verifier's own runs, 2 seeds): game 2 calibrated,
+  8.33 fps with two sightings against 5 fps, pass F1 +0.084 on both seeds
+  (0.586 → 0.670, 0.564 → 0.648); recall 0.45 → 0.61 and precision 0.74 against
+  8.33 fps with three.
+- No-op at or below 6.67 fps, where the minimum was already 2: every Quick and
+  Balanced rate (25 → 5, 29.97 → 5.994, 30 → 6, 24 → 6, 50 → 5.56 and
+  60 → 6 fps, and all 3 fps variants). Analyses are byte-identical on harness
+  game 2 at 5 fps and on the real Tryzub result at 5.994 fps (calibrated and
+  not), so E8-E19 still reproduce.
+- Caveat: simulated visibility only; there is no real event truth at 10 fps.
+- Decision: adopt; Detailed is kept.
 
 ## E19 · Stitching gate capped at 5 m / 0.9 body heights, rounds 0.6/1.5/3/5 s (2026-10-14)
 - Problem: stitch_tracks joined a chain end to any start within a

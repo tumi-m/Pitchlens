@@ -77,17 +77,62 @@ test('owner query cannot override the caller capability and GPU grants are not f
   assert.equal(response.headers.get('set-cookie'), null);
 });
 
-test('delete, retry and saved-video reruns require same-origin access authorization', async () => {
+test('delete needs only the owner and same origin; retry and reruns also need the access code', async () => {
   const s = setup();
-  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', owner: OWNER }), s.route())).status, 401);
+  // Deleting costs no compute: an owner without the current code can still erase.
+  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', owner: OWNER }), s.route())).status, 200);
+  assert.equal(s.calls.length, 1);
+  assert.equal(s.calls[0].init.method, 'DELETE');
+  assert.equal(sentOwner(s.calls[0]), OWNER);
+  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', owner: OWNER, access: 'wrong-code' }), s.route())).status, 200);
+  assert.equal(s.calls.length, 2);
+  // Cross-site and ownerless deletes never reach the worker, with or without the code.
   assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', owner: OWNER, access: 'fixture-access', origin: 'https://attacker.example' }), s.route())).status, 403);
-  assert.equal(s.calls.length, 0);
-  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', owner: OWNER, access: 'fixture-access' }), s.route())).status, 200);
+  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', owner: OWNER, origin: null }), s.route())).status, 403);
+  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE' }), s.route())).status, 401);
+  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', access: 'fixture-access' }), s.route())).status, 401);
+  assert.equal(s.calls.length, 2);
+  // Only the match itself: a DELETE on any other route still needs the code.
+  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', owner: OWNER }), s.route('ball-labels'))).status, 401);
+  assert.equal(s.calls.length, 2);
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER }), s.route('retry'))).status, 401);
   assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'fixture-access' }), s.route('retry'))).status, 200);
   assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER }), s.route('rerun'))).status, 401);
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'wrong-code' }), s.route('rerun'))).status, 401);
   assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'fixture-access', origin: 'https://attacker.example' }), s.route('rerun'))).status, 403);
+  assert.equal(s.calls.length, 3);
   assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'fixture-access', query: '?mode=full&start=0&requestId=abc' }), s.route('rerun'))).status, 200);
+  assert.equal(s.calls.length, 4);
   assert.equal(new URL(s.calls.at(-1).url).searchParams.get('mode'), 'full');
+});
+
+test('the training opt-in needs only the owner and same origin, so anyone can withdraw without the code', async () => {
+  const s = setup();
+  // Granting costs no compute and withdrawing must always work: no access code needed.
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER }), s.route('training-consent'))).status, 200);
+  assert.equal(s.calls.length, 1);
+  assert.equal(new URL(s.calls[0].url).pathname, `/jobs/${ID}/training-consent`);
+  assert.equal(s.calls[0].init.method, 'POST');
+  assert.equal(sentOwner(s.calls[0]), OWNER);
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'wrong-code' }), s.route('training-consent'))).status, 200);
+  assert.equal(s.calls.length, 2);
+  // Cross-site, origin-less and ownerless requests never reach the worker.
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, origin: 'https://attacker.example' }), s.route('training-consent'))).status, 403);
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, origin: null }), s.route('training-consent'))).status, 403);
+  assert.equal((await s.api.POST(s.request({ method: 'POST' }), s.route('training-consent'))).status, 401);
+  assert.equal(s.calls.length, 2);
+  // An open site (no code): an owner still reaches the worker, nobody else does.
+  const open = setup({ VISION_ACCESS_CODE: '' });
+  assert.equal((await open.api.POST(open.request({ method: 'POST' }), open.route('training-consent'))).status, 401);
+  assert.equal((await open.api.POST(open.request({ method: 'POST', owner: OWNER }), open.route('training-consent'))).status, 200);
+  assert.equal(open.calls.length, 1);
+  // Only that route: its siblings are unknown, and other job writes still need the code.
+  for (const sibling of ['training-consents', 'training-consent/x', 'training']) {
+    assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER }), s.route(sibling))).status, 404, sibling);
+  }
+  assert.equal((await s.api.DELETE(s.request({ method: 'DELETE', owner: OWNER }), s.route('training-consent'))).status, 401);
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER }), s.route('details'))).status, 401);
+  assert.equal(s.calls.length, 2);
 });
 
 test('billing requires owner and write authorization; browser proxy never accepts webhooks', async () => {
@@ -167,7 +212,8 @@ test('a surviving owner cookie wins over a freshly minted browser key and is nev
   assert.ok(!cookie || cookie.includes(`pitchlens-vision-owner=${OWNER};`), cookie);
   const listing = setup({}, ok);
   await listing.api.GET(listing.request({ owner: OTHER, cookie: OWNER }), listing.at('jobs'));
-  assert.equal(ownerQuery(listing.calls[0]), OWNER);
+  assert.equal(sentOwner(listing.calls[0]), OWNER);
+  assert.equal(ownerQuery(listing.calls[0]), null);
 });
 
 test('the first request sets the cookie to the browser key, and an invalid cookie is ignored', async () => {
@@ -178,6 +224,21 @@ test('the first request sets the cookie to the browser key, and an invalid cooki
     assert.equal(sentOwner(s.calls[0]), OTHER);
     assert.equal(response.headers.get('x-pitchlens-owner'), OTHER);
     assert.ok(response.headers.get('set-cookie').includes(`pitchlens-vision-owner=${OTHER};`));
+  }
+});
+
+test('the owner key travels only in a header, never in the worker URL its access log prints', async () => {
+  // A ?owner from the browser is dropped too: it can never override the cookie owner.
+  for (const [method, name] of [['GET', 'jobs'], ['POST', 'jobs'], ['POST', 'jobs/from-url'], ['GET', 'venues'], ['POST', 'venues'], ['GET', `jobs/${ID}/calibration`], ['POST', `jobs/${ID}/calibration`]]) {
+    const s = setup({}, ok);
+    const request = s.request({ method, owner: OTHER, cookie: OWNER, access: 'fixture-access', query: `?owner=${OTHER}&mode=full` });
+    const response = await s.api[method](request, s.at(name));
+    assert.equal(response.status, 200, `${method} ${name}`);
+    const url = new URL(s.calls[0].url);
+    assert.equal(url.searchParams.get('owner'), null, `${method} ${name}`);
+    assert.ok(!s.calls[0].url.includes(OWNER) && !s.calls[0].url.includes(OTHER), s.calls[0].url);
+    assert.equal(url.searchParams.get('mode'), 'full');
+    assert.equal(sentOwner(s.calls[0]), OWNER, `${method} ${name}`);
   }
 });
 
@@ -213,7 +274,8 @@ test('local mode never forwards an ownerless listing, even with a spoofed Host h
   assert.equal(s.calls.length, 0);
   // With this browser's key the worker filters the listing to its matches.
   await s.api.GET(s.request({ ...spoofed, owner: OWNER }), s.at('jobs'));
-  assert.equal(ownerQuery(s.calls[0]), OWNER);
+  assert.equal(sentOwner(s.calls[0]), OWNER);
+  assert.equal(ownerQuery(s.calls[0]), null);
   // Legacy ownerless jobs opened by link keep working: ownership is not forced locally.
   assert.equal(s.calls[0].init.headers['x-pitchlens-require-owner'], undefined);
 });
@@ -291,4 +353,42 @@ test('an open site tells the page up front that training is unavailable, in word
   // With a code, the worker's own answer is passed through.
   const closed = setup();
   assert.equal((await (await closed.api.GET(closed.request({ owner: OWNER }), model)).json()).siteTraining, true);
+});
+
+test('team names, title and match date are saved through the details path, for the owner only', async () => {
+  const s = setup();
+  const saved = await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'fixture-access' }), s.route('details'));
+  assert.equal(saved.status, 200);
+  assert.equal(new URL(s.calls[0].url).pathname, `/jobs/${ID}/details`);
+  assert.equal(sentOwner(s.calls[0]), OWNER);
+  assert.equal(s.calls[0].init.method, 'POST');
+  // Another browser's key reaches the worker as that key, which answers 404.
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OTHER, access: 'fixture-access' }), s.route('details'))).status, 404);
+  // A look-alike path is never forwarded.
+  const before = s.calls.length;
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'fixture-access' }), s.route('detailsx'))).status, 404);
+  assert.equal(s.calls.length, before);
+});
+
+test('the owner team fix reads crops and relabels through the teams path, for the owner only', async () => {
+  const s = setup();
+  const read = await s.api.GET(s.request({ owner: OWNER }), s.route('teams'));
+  assert.equal(read.status, 200);
+  assert.equal(new URL(s.calls[0].url).pathname, `/jobs/${ID}/teams`);
+  assert.equal(sentOwner(s.calls[0]), OWNER);
+  const fixed = await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'fixture-access' }), s.route('teams'));
+  assert.equal(fixed.status, 200);
+  assert.equal(new URL(s.calls[1].url).pathname, `/jobs/${ID}/teams`);
+  assert.equal(s.calls[1].init.method, 'POST');
+  assert.equal(sentOwner(s.calls[1]), OWNER);
+  // Another browser's key reaches the worker as that key, which answers 404.
+  assert.equal((await s.api.GET(s.request({ owner: OTHER }), s.route('teams'))).status, 404);
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OTHER, access: 'fixture-access' }), s.route('teams'))).status, 404);
+  // A relabel is a write: the optional access code still applies when it is set.
+  const before = s.calls.length;
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER }), s.route('teams'))).status, 401);
+  // A look-alike path is never forwarded.
+  assert.equal((await s.api.GET(s.request({ owner: OWNER }), s.route('teamsx'))).status, 404);
+  assert.equal((await s.api.POST(s.request({ method: 'POST', owner: OWNER, access: 'fixture-access' }), s.route('teamsx'))).status, 404);
+  assert.equal(s.calls.length, before);
 });

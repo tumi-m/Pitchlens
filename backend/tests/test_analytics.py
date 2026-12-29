@@ -731,6 +731,56 @@ def test_review_keypresses_do_not_recompute_the_whole_analysis(tmp_path, monkeyp
     assert len(calls) == 2
 
 
+def test_the_analysis_carries_what_the_report_needs_and_can_leave_out_positions(tmp_path, monkeypatch):
+    import json
+
+    server, client = _client(tmp_path, monkeypatch)
+    job_id, directory = make_job(server, build_match())
+    result = json.loads((directory / "result.json").read_text())
+    load = {"metres": [812.4, None], "steps": 40, "method": "test", "playerHeightM": 1.8, "footNoisePx": 2}
+    result.update(teams=[{"id": 0, "label": "Kit A", "colour": "#ff0000"}, {"id": 1, "label": "Kit B", "colour": "#0000ff"}],
+                  ballSearch="exhaustive", analysedStart=12.0, metrics={"ballFrames": 31, "playerLoad": load})
+    (directory / "result.json").write_text(json.dumps(result))
+    assert client.post(f"/jobs/{job_id}/calibration", json={"template": "futsal", "points": clicks(), "t": 0.0}).status_code == 200
+    full = client.get(f"/jobs/{job_id}/analysis").json()
+    assert full["teams"] == [{"colour": "#ff0000"}, {"colour": "#0000ff"}]
+    assert full["analysedStart"] == 12.0 and full["analysedDuration"] == result["analysedDuration"]
+    assert full["ballSearch"] == "exhaustive" and full["ballFrames"] == 31 and full["playerLoad"] == load
+    assert full["positions"] and "positionsOmitted" not in full
+    light = client.get(f"/jobs/{job_id}/analysis?positions=0").json()
+    assert "positions" not in light and light["positionsOmitted"] is True
+    assert light["teams"] == full["teams"] and light["stats"] == full["stats"]
+    # The cached computation keeps the positions: a plain read still returns them.
+    assert json.loads((directory / "analysis.json").read_text())["positions"]
+    assert client.get(f"/jobs/{job_id}/analysis").json()["positions"] == full["positions"]
+
+
+def test_an_analysis_cached_by_the_previous_version_is_recomputed(tmp_path, monkeypatch):
+    import json
+
+    server, client = _client(tmp_path, monkeypatch)
+    job_id, directory = make_job(server, build_match())
+    first = client.get(f"/jobs/{job_id}/analysis").json()
+    assert first["inputs"][0] == server.ANALYTICS_VERSION == 13 and "teams" in first
+    # A file written by an earlier version for the same inputs, without the newer fields.
+    old = {k: v for k, v in first.items() if k not in ("teams", "analysedStart", "analysedDuration", "ballSearch", "ballFrames", "playerLoad")}
+    old["inputs"] = [10] + first["inputs"][1:]
+    (directory / "analysis.json").write_text(json.dumps(old))
+    again = client.get(f"/jobs/{job_id}/analysis").json()
+    assert again["inputs"][0] == 13 and again["analysedDuration"] == first["analysedDuration"]
+    # Version 11 counted control in seconds; its cached file is recomputed too (E20).
+    old["inputs"] = [11] + first["inputs"][1:]
+    old["params"] = {**first.get("params", {}), "minControlSeconds": 0.3}
+    (directory / "analysis.json").write_text(json.dumps(old))
+    again = client.get(f"/jobs/{job_id}/analysis").json()
+    assert again["inputs"][0] == 13 and "teams" in again
+    # Version 12 handed control to a marker when the dribbler lost his kit label (E23).
+    old["inputs"] = [12] + first["inputs"][1:]
+    (directory / "analysis.json").write_text(json.dumps(old))
+    again = client.get(f"/jobs/{job_id}/analysis").json()
+    assert again["inputs"][0] == 13 and "teams" in again
+
+
 def test_calibration_can_be_polled_without_its_frames(tmp_path, monkeypatch):
     server, client = _client(tmp_path, monkeypatch)
     job_id, _ = make_job(server, build_match())
@@ -763,6 +813,95 @@ def test_an_unverifiable_venue_is_refused_for_a_moving_camera():
     venue = {"id": "v", "name": "Court", "template": TEMPLATE, "size": [640, 360], "k1": 0.0, "H": np.linalg.inv(TO_IMAGE).tolist()}
     with pytest.raises(ValueError, match="no longer on the server"):
         calibrate.build_from_venue(result, venue, None)
+
+
+def _shifted(dx):
+    """Image->pitch homography of the test camera with the picture moved dx pixels."""
+    return np.linalg.inv(np.array([[1, 0, dx], [0, 1, 0], [0, 0, 1.0]]) @ TO_IMAGE).reshape(-1).tolist()
+
+
+def _ready_calibration(directory, shifts, static, anchor=0):
+    """A ready calibration whose frame k is the test camera moved shifts[k] pixels (None: unmapped)."""
+    import json
+
+    frames = [None if dx is None else {"H": _shifted(dx), "d": 0} for dx in shifts]
+    cal = {"schemaVersion": 1, "state": "ready", "template": TEMPLATE, "k1": 0.0, "size": [640, 360], "rms": 0.2,
+           "static": static, "anchorFrame": anchor, "selfScore": 0.8, "frames": frames}
+    (directory / "calibration.json").write_text(json.dumps(cal))
+    return cal
+
+
+def test_a_venue_is_refused_when_the_camera_pans_away_from_the_clicked_view(tmp_path, monkeypatch):
+    from app.vision import calibrate
+
+    server, client = _client(tmp_path, monkeypatch)
+    job_id, directory = make_job(server, build_match())
+    # Panning: unmapped most of the match, elsewhere 10% of the frame away from the clicked view.
+    far = int(min(640, 360) * 0.1)
+    _ready_calibration(directory, [None] * 12 + [far] * 14 + [0] * 4, static=False, anchor=27)
+    response = client.post("/venues", json={"name": "Court 1", "jobId": job_id})
+    assert response.status_code == 409
+    assert response.json()["detail"] == "This camera moves during the match; saved venues work for fixed cameras only."
+    assert list(server._venue_dir().glob("*.json")) == []
+    # The line is the search build_from_venue makes: a view just inside it re-applies, just outside not.
+    radius = calibrate.venue_search((640, 360))
+    assert calibrate.venue_reapplies(_ready_calibration(directory, [0] + [radius - 1] * 9, static=False)) == (True, 1.0)
+    assert calibrate.venue_reapplies(_ready_calibration(directory, [0] + [radius + 2] * 9, static=False)) == (False, 0.1)
+
+
+def test_a_shaken_fixed_camera_can_still_save_its_venue(tmp_path, monkeypatch):
+    import json
+
+    server, client = _client(tmp_path, monkeypatch)
+    job_id, directory = make_job(server, build_match())
+    # static_camera() reads a bumped fixed camera as moving; its view never left the clicked one.
+    _ready_calibration(directory, [0] * 30, static=False, anchor=5)
+    response = client.post("/venues", json={"name": "Cage 3", "jobId": job_id})
+    assert response.status_code == 200 and response.json()["static"] is False
+    stored = json.loads((server._venue_dir() / f"{response.json()['id']}.json").read_text())
+    assert stored["reapplies"] is True and stored["static"] is False
+
+
+def _write_venue(server, vid, created, owner="a" * 32, **extra):
+    import json
+
+    venue = {"id": vid, "name": f"Court {created}", "owner": owner, "size": [640, 360], "createdAt": created,
+             "template": TEMPLATE, "H": np.linalg.inv(TO_IMAGE).reshape(-1).tolist(), "k1": 0.0, **extra}
+    (server._venue_dir() / f"{vid}.json").write_text(json.dumps(venue))
+
+
+def test_venues_are_listed_newest_first_without_legacy_moving_camera_saves(tmp_path, monkeypatch):
+    server, client = _client(tmp_path, monkeypatch)
+    owner = "a" * 32
+    # File names sort a, b, c, d; saved in the order d, a, c, b.
+    for vid, created in (("d" * 32, 1), ("a" * 32, 2), ("c" * 32, 3)):
+        _write_venue(server, vid, created, static=True, reapplies=True)
+    _write_venue(server, "b" * 32, 4, static=False, reapplies=True)  # a shaken fixed camera
+    # Saved from a panning camera before saving checked it: it can never line up.
+    _write_venue(server, "e" * 32, 5, static=False)
+    listed = client.get(f"/venues?owner={owner}").json()
+    assert [v["createdAt"] for v in listed] == [4, 3, 2, 1]
+    assert set(listed[0]) == {"id", "name", "template", "size", "static", "createdAt", "sourceJob"}
+
+
+def test_automatic_venue_setup_skips_legacy_moving_camera_venues(tmp_path, monkeypatch):
+    from app.vision import calibrate
+
+    server, _ = _client(tmp_path, monkeypatch)
+    owner = "a" * 32
+    job, directory = make_job(server, build_match())
+    (directory / "video").write_bytes(b"footage")
+    _write_venue(server, "1" * 32, 1, static=True)
+    _write_venue(server, "2" * 32, 2, static=False)  # legacy, newest
+    tried = []
+
+    def fake(result, venue, video):
+        tried.append(venue["id"])
+        raise ValueError("The painted lines in this match do not line up with the saved venue")
+
+    monkeypatch.setattr(calibrate, "build_from_venue", fake)
+    assert server._auto_venue(directory, {"owner": owner}) is None
+    assert tried == ["1" * 32]
 
 
 def test_a_stale_accept_never_confirms_a_goal_the_reviewer_did_not_see():
@@ -1381,3 +1520,59 @@ def test_a_single_restart_like_frame_in_open_play_is_not_a_kick_off():
     assert an.detect_kickoffs(projected, [], directions, template, FPS) == []
     out = analytics.analyse(result_for(frames), calibration_for(frames))
     assert out["kickoffs"] == []
+
+
+def _spells_at(fps, controls, around):
+    """control_spells() for one player in control at sample indices `controls`; `around` fills the rest."""
+    n = 12
+    projected = [{"t": round(i / fps, 3), "scene": 0} for i in range(n)]
+    control = {"state": "control", "player": 7, "team": 0, "fragment": 7, "ball": (10.0, 10.0), "touch": False}
+    states = [dict(control) if i in controls else dict(around) for i in range(n)]
+    return analytics.control_spells(projected, states, fps)
+
+
+def test_two_sightings_are_control_at_every_sampling_rate():
+    # E20: a seconds-based minimum asked for 3-4 sightings at 8.33-12.5 fps, so the
+    # dearer Detailed preset dropped short controls Balanced kept.
+    for fps in (5.0, 5.994, 8.333, 10.0, 12.5):
+        assert len(_spells_at(fps, {4, 5}, {"state": "unknown"})) == 1, fps
+    # One sighting with the ball seen loose on both sides is still not control.
+    for fps in (5.0, 10.0):
+        assert _spells_at(fps, {4}, {"state": "loose", "ball": (14.0, 10.0)}) == [], fps
+
+
+def _kitless_dribble():
+    """Player 1 (team 0) dribbles at 2.5 m/s; his kit label is missing in two frames
+    while an opponent closes to 0.9 m and backs off again."""
+    marker = {4: 1.8, 5: 1.8, 6: 0.9, 7: 0.9, 8: 1.8, 9: 1.8}
+    frames = []
+    for k in range(16):
+        x = 6 + 0.5 * k
+        players = [
+            player(1, -1 if k in (6, 7) else 0, (x, 10)),
+            player(2, 0, (x - 6, 6)),
+            player(3, 0, (x - 3, 15)),
+            player(11, 1, (x + 0.3, 10 + marker.get(k, 2.5))),
+            player(12, 1, (x + 15, 5)),
+            player(13, 1, (x + 12, 15)),
+        ]
+        frames.append(
+            {"t": round(k * 0.2, 2), "scene": 0, "players": players, "ball": ball((x + 0.3, 10)),
+             "camera": [1, 0, 0, 0, 1, 0]}
+        )
+    return frames
+
+
+@pytest.mark.parametrize("calibrated", [True, False])
+def test_a_kitless_frame_of_the_player_on_the_ball_does_not_hand_it_to_his_marker(calibrated):
+    # E23: only labelled players could control the ball, so the marker took it
+    # (two tackles, or two interceptions in image space) whenever the dribbler's
+    # kit label dropped out. Now the frame is unknown control.
+    frames = _kitless_dribble()
+    calibration = calibration_for(frames) if calibrated else None
+    out = analytics.analyse(result_for(frames), calibration)
+    assert [e for e in out["events"] if e["type"] in ("interception", "tackle")] == []
+    assert out["stats"]["teams"][1]["possessionSeconds"] == 0
+    states = analytics.prepare(result_for(_kitless_dribble()), calibration)["states"]
+    for i in (6, 7):
+        assert states[i]["state"] == "unknown" and states[i]["unlabelled"] is True, (i, states[i])

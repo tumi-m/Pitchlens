@@ -1,6 +1,11 @@
 # Status
 
-Read this first after any break. Updated 2026-10-14.
+Read this first after any break. Updated 2026-12-29.
+
+**Current direction:** free match highlights made on the customer's device (`/reel`),
+and a paid AI report gated by prepaid credits (`VISION_REQUIRE_CREDITS`). Why, and the
+arithmetic: [BUSINESS.md](BUSINESS.md). Payments: [PAYSTACK-SETUP.md](PAYSTACK-SETUP.md).
+Older notes below that call billing sandbox-only are superseded.
 
 ## Where things stand
 
@@ -26,6 +31,12 @@ A match now produces a Sofascore-style report:
 - **Highlights:** goals, possible goals and shots played back to back.
 - **Open test site:** the access code is optional (unset = open to anyone with
   the link); the worker caps analyses at `VISION_MAX_JOBS_PER_DAY` (30).
+- **GPU spend:** every GPU run (analysis, re-run, section, training) now
+  records an estimated cost, for the operator only (`gpuRuns` in the job's
+  status, `gpu-spend.json`, `/ops` → `gpuSpend`), and the optional
+  `VISION_DAILY_GPU_BUDGET_USD` refuses new GPU starts once the last 24 hours
+  reach it (E27). The figures are list-price estimates: the measured cost of a
+  full match on an L4 is still open.
 - **Original recordings:** uploads up to `VISION_MAX_BYTES` /
   `VISION_MAX_UPLOAD_MB` (2 GB); YouTube links step down 1080p → 720p → 480p
   to fit. Size the Railway volume to match.
@@ -41,7 +52,11 @@ every check runs. Rounds run in isolated worktrees, two at a time.
 - Round 1 (correctness and security): 68 confirmed, 54 fixed (`c5c37ee`).
 - Round 2 (end-to-end on real footage): 33 confirmed, 28 fixed (`781a053`).
   Uploads in progress survive a redeploy, and a redeploy no longer uses up a
-  retry; Retry is offered only when it can work; the daily limit says when it
+  retry (round 5 made this hold on Railway: its 40-second drain window,
+  `drainingSeconds` in railway.toml, lets the worker record a running job as
+  interrupted by the shutdown, and each job records `RAILWAY_DEPLOYMENT_ID`, so
+  a job an earlier deployment left unfinished counts as a redeploy even when
+  that process was killed); Retry is offered only when it can work; the daily limit says when it
   lifts; reruns keep the team order and names and can switch on the ball
   search; footage and label frames expire when read, not only hourly;
   possession counts and momentum minutes are withheld on thin coverage;

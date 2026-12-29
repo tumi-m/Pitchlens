@@ -1,4 +1,5 @@
 import { VisionError, visionJson } from "./vision";
+import type { VisionResult } from "./vision";
 
 /** Pitch presets; mirrors backend/app/vision/pitch.py PRESETS (the worker validates). */
 export type PitchTemplate = {
@@ -73,6 +74,11 @@ export function landmarks(t: PitchTemplate): Landmark[] {
   return out;
 }
 
+// Fixed by the Laws of the Game whatever the pitch's size (metres); as in pitch.py.
+const GOAL_AREA_DEPTH = 5.5;
+const GOAL_AREA_WIDTH = 18.32;
+const PENALTY_ARC_RADIUS = 9.15;
+
 /** Painted lines as polylines in metres (for the mini pitch and the video overlay). */
 export function pitchLines(t: PitchTemplate, step = 0.5): [number, number][][] {
   const { length: L, width: W } = t;
@@ -94,6 +100,19 @@ export function pitchLines(t: PitchTemplate, step = 0.5): [number, number][][] {
     const b = t.areaWidth;
     for (const [x0, x1] of [[0, d], [L, L - d]]) {
       lines.push(seg([x0, W / 2 - b / 2], [x1, W / 2 - b / 2]), seg([x1, W / 2 - b / 2], [x1, W / 2 + b / 2]), seg([x1, W / 2 + b / 2], [x0, W / 2 + b / 2]));
+    }
+    if (d >= 13 && b >= 35) {
+      // A law-standard box also has the fixed-size goal area (5.5 x 18.32 m) and the
+      // penalty arc (9.15 m) outside it; never seven-a-side. Mirrors pitch.line_segments.
+      const half = GOAL_AREA_WIDTH / 2;
+      for (const [x0, x1] of [[0, GOAL_AREA_DEPTH], [L, L - GOAL_AREA_DEPTH]]) {
+        lines.push(seg([x0, W / 2 - half], [x1, W / 2 - half]), seg([x1, W / 2 - half], [x1, W / 2 + half]), seg([x1, W / 2 + half], [x0, W / 2 + half]));
+      }
+      const p = t.penaltySpot;
+      if (p && p + PENALTY_ARC_RADIUS > d) {
+        const a = Math.acos(Math.max(-1, (d - p) / PENALTY_ARC_RADIUS));
+        lines.push(arc(p, W / 2, PENALTY_ARC_RADIUS, -a, a), arc(L - p, W / 2, PENALTY_ARC_RADIUS, Math.PI - a, Math.PI + a));
+      }
     }
   } else if (t.areaRadius) {
     const r = Math.min(t.areaRadius, W / 2);
@@ -287,6 +306,16 @@ export type Analysis = {
   };
   /** [t, [[player, team, x, y]...] | null, [bx, by, inferred] | null] per sampled frame. */
   positions: [number, [number, number, number, number][] | null, [number, number, number] | null][] | null;
+  /** Asked for without positions (?positions=0): they come with the full analysis. */
+  positionsOmitted?: boolean;
+  /** Copied from the result so the report draws before it arrives (absent on older workers). */
+  teams?: { colour: string | null }[] | null;
+  analysedStart?: number;
+  analysedDuration?: number;
+  /** "none" is a player-load job (null on results that predate the choice). */
+  ballSearch?: string | null;
+  ballFrames?: number | null;
+  playerLoad?: VisionResult["metrics"]["playerLoad"] | null;
 };
 
 export type CalibrationFit = {
@@ -348,8 +377,9 @@ export type ReviewDecision =
   | { action: "direction"; value: "left" | "right" }
   | { action: "score"; value: [number, number] };
 
-export const fetchAnalysis = (jobId: string, signal?: AbortSignal) =>
-  visionJson<Analysis>(`jobs/${jobId}/analysis`, { signal });
+/** positions: false leaves out the per-frame pitch positions (most of a calibrated analysis). */
+export const fetchAnalysis = (jobId: string, options: { positions?: boolean; signal?: AbortSignal } = {}) =>
+  visionJson<Analysis>(`jobs/${jobId}/analysis${options.positions === false ? "?positions=0" : ""}`, { signal: options.signal });
 
 export const fetchCalibration = (jobId: string, signal?: AbortSignal, frames = true) =>
   visionJson<Calibration>(`jobs/${jobId}/calibration${frames ? "" : "?frames=0"}`, { signal });
@@ -404,6 +434,52 @@ export function isConfirmedGoal(e: AnalysisEvent): boolean {
   return e.type === "shot" && (e.outcome === "goal" || e.outcome === "goal-candidate") && e.outcomeBy === "reviewer";
 }
 
+/** Types estimated from a random sample (mirrors SAMPLED_TYPES in the worker's analytics);
+ *  "interception" is every ball won that is not a tackle, loose-ball recoveries included. */
+export const SAMPLED_TYPES = [
+  { type: "pass", key: "passes", one: "pass", many: "passes" },
+  { type: "interception", key: "interceptions", one: "won ball", many: "won balls" },
+  { type: "tackle", key: "tackles", one: "tackle", many: "tackles" },
+] as const;
+
+/** Checked detections of a type before the unchecked ones are estimated (the worker's default). */
+export const MIN_CHECKED = 10;
+
+export type SampleNeed = (typeof SAMPLED_TYPES)[number] & {
+  /** Unchecked detections of this type (both teams). */
+  pending: number;
+  /** Detections of this type the reviewer has checked (pooled across teams). */
+  checked: number;
+  min: number;
+  /** Too few to sample: checking every one gives the exact count. */
+  few: boolean;
+  /** Nothing left to check, or enough checked to estimate the rest. */
+  done: boolean;
+  /** "passes 4/10": checks so far against what the estimate (or the exact count) needs. */
+  progress: string;
+};
+
+/** What each sampled type still needs, once per type (checks are pooled across teams). */
+export function sampleNeeds(analysis: Analysis): SampleNeed[] {
+  const min = analysis.params?.minCheckedForEstimate ?? MIN_CHECKED;
+  const by = analysis.review.pendingByType ?? {};
+  return SAMPLED_TYPES.map((t) => {
+    const pending = by[t.type] ?? 0;
+    const checked = analysis.stats.teams[0]?.[t.key]?.checked ?? 0;
+    const few = pending <= min;
+    const target = few ? checked + pending : min;
+    return {
+      ...t,
+      pending,
+      checked,
+      min,
+      few,
+      done: pending === 0 || (!few && checked >= min),
+      progress: `${t.many} ${Math.min(checked, target)}/${target}`,
+    };
+  });
+}
+
 export function describeEvent(e: AnalysisEvent): string {
   const base = EVENT_LABELS[e.type] || e.type;
   if (e.type === "pass") return `${base}${e.outcome === "intercepted" ? " (intercepted)" : ""}${e.length ? ` · ${e.length} m` : ""}`;
@@ -433,6 +509,8 @@ export type BallLabelState = {
   /** False while the worker is still extracting the label frames from the video. */
   framesReady: boolean;
   size: [number, number];
+  /** The owner allowed training the site's ball finder on this match (absent on older workers: not agreed). */
+  trainingConsent?: boolean;
 };
 
 export const fetchBallLabels = (jobId: string) => visionJson<BallLabelState>(`jobs/${jobId}/ball-labels`);
@@ -448,9 +526,12 @@ export type BallModelRun = {
   matches: number;
   split: string;
   counts: { train: { positive: number; negative: number }; testFrames: number };
-  baseline: { recall: number | null; precision: number | null; frames: number };
-  candidate: { recall: number | null; precision: number | null; frames: number };
+  /** Absent when the run was refused or stopped before both models were scored. */
+  baseline?: { recall: number | null; precision: number | null; frames: number };
+  candidate?: { recall: number | null; precision: number | null; frames: number };
   kept: boolean;
+  /** Why nothing was trained or switched (for example too few held-out balls). */
+  message?: string;
 };
 
 export type BallModelState = {

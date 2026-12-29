@@ -7,6 +7,7 @@ import os
 import re
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -32,7 +33,7 @@ from app.vision.faint import (
 from app.vision.metrics import derive_metrics
 from app.vision.profiles import model_paths
 from app.vision.runtime import inference_device
-from app.vision.tracking import ByteTracker, MotionTracker, camera_motion
+from app.vision.tracking import ByteTracker, MotionTracker, camera_motion, small_grey
 from app.vision.trajectory import recover_near_anchors
 
 
@@ -89,11 +90,14 @@ def colour_signature(frame):
     return cv2.normalize(hist, hist).astype(np.float32)
 
 
-def vote_teams(frames):
+def vote_teams(frames, centres=None, use_hue=True):
     """Give every observation of a track the team it was assigned most often.
 
     Per-frame colour on a 50-pixel player is noisy; the track as a whole is not.
     Only tracks with at least 3 confident votes and a 60% majority are relabelled.
+    With the kit centres, an observation whose own colour is neither kit (too
+    far from both, or the wrong hue) keeps no team: when a track jumps from a
+    player to the referee, the referee must not inherit the player's kit (E22).
     """
     votes = {}
     for f in frames:
@@ -107,6 +111,12 @@ def vote_teams(frames):
     for f in frames:
         for p in f["players"]:
             if p["id"] in decided and p.get("role") in (None, "person", "player"):
+                if (
+                    p["team"] == -1
+                    and centres is not None
+                    and kit_match(p.get("kitFeature"), centres, use_hue)[1]
+                ):
+                    continue
                 p["team"] = decided[p["id"]]
     return frames
 
@@ -158,8 +168,11 @@ def pitch_colour(frame, mask):
     """Median LAB colour of the detected playing surface in this frame, if any."""
     if mask is None or not mask.any():
         return None
-    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
-    return np.median(lab[mask > 0][::17], axis=0).astype(float)
+    # The conversion is per pixel: converting only the sampled pixels (every
+    # 17th surface pixel) gives the same median as converting the whole frame.
+    pixels = frame.reshape(-1, 3)[np.flatnonzero(mask.reshape(-1))[::17]]
+    lab = cv2.cvtColor(pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2LAB).reshape(-1, 3)
+    return np.median(lab, axis=0).astype(float)
 
 
 def jersey(frame, box, pitch=None):
@@ -200,25 +213,45 @@ def inside_field(mask, box):
     return 0 <= x < w and 0 <= y < h and bool(mask[y, x]) and y2 - y1 >= 12
 
 
+# Kit colours are compared with LAB lightness down-weighted (E22). Light falls
+# off across an amateur pitch: on the owner's match a light kit reads L 180 in
+# the middle of the picture and ~100 at the edges while its chroma barely moves,
+# so a plain LAB distance gave 43% of edge light-kit detections to the dark red
+# kit. Lightness still counts: white against black or navy stays separable.
+# Same weights as the tracker's appearance cost.
+KIT_WEIGHTS = np.array([0.35, 1.0, 1.0])
+
+
+def kit_distance(a, b):
+    """Lightness-weighted LAB distance between kit colours (broadcasts)."""
+    return np.linalg.norm((np.asarray(a, float) - np.asarray(b, float)) * KIT_WEIGHTS, axis=-1)
+
+
 def train_colours(features, n_clusters=4):
     if len(features) < 15:
         raise ValueError("Too few visible players to identify kits. Choose a clearer match video.")
-    features = np.array(features)
+    features = np.array(features, dtype=float)
     # Tiny kit datasets suffer severe native-thread overhead on some desktop runtimes.
+    # Cluster in the weighted space: a plain LAB fit put the shaded part of
+    # the light kit into the dark kit's cluster and pulled its centre with it.
     with threadpool_limits(limits=1):
-        km = KMeans(n_clusters=n_clusters, n_init=10, random_state=42).fit(features)
+        km = KMeans(n_clusters=n_clusters, n_init=10, random_state=42).fit(features * KIT_WEIGHTS)
     counts = Counter(km.labels_)
     selected = [i for i, _ in counts.most_common(2)]
     if len(selected) < 2:
         raise ValueError("The two kits could not be separated reliably by colour.")
-    centres = km.cluster_centers_[selected]
+    centres = km.cluster_centers_[selected] / KIT_WEIGHTS
+    # The separation gate stays in plain LAB: kits that differ mainly in
+    # lightness (white and light grey, green and mint) must still separate.
     if np.linalg.norm(centres[0] - centres[1]) < 25:
         raise ValueError("The two kits could not be separated reliably by colour.")
-    colours = []
-    for c in centres:
-        rgb = cv2.cvtColor(np.uint8(c).reshape(1, 1, 3), cv2.COLOR_LAB2RGB).reshape(3)
-        colours.append("#" + "".join(f"{v:02x}" for v in rgb))
-    return centres, colours
+    return centres, [lab_hex(c) for c in centres]
+
+
+def lab_hex(centre):
+    """#rrggbb of an OpenCV LAB kit colour, as the result's teams store it."""
+    rgb = cv2.cvtColor(np.uint8(centre).reshape(1, 1, 3), cv2.COLOR_LAB2RGB).reshape(3)
+    return "#" + "".join(f"{v:02x}" for v in rgb)
 
 
 def align_to_reference(centres, colours, reference_hex):
@@ -241,7 +274,7 @@ def align_to_reference(centres, colours, reference_hex):
     c = np.asarray(centres, dtype=float)
 
     def d(a, b):
-        return float(np.linalg.norm(a - b))
+        return float(kit_distance(a, b))
 
     if d(c[0], reference[1]) + d(c[1], reference[0]) < d(c[0], reference[0]) + d(c[1], reference[1]):
         return np.asarray(centres)[::-1].copy(), list(colours)[::-1]
@@ -249,9 +282,16 @@ def align_to_reference(centres, colours, reference_hex):
 
 
 def assign_team(feature, centres, use_hue=True):
+    return kit_match(feature, centres, use_hue)[0]
+
+
+def kit_match(feature, centres, use_hue=True):
+    """(team or -1, rejected): rejected means the colour is neither kit (too far
+    from both, or the wrong hue), not merely between the two kits."""
     if feature is None:
-        return -1
-    distances = np.linalg.norm(centres - feature, axis=1)
+        return -1, False
+    feature = np.asarray(feature, dtype=float)
+    distances = kit_distance(centres, feature)
     idx = int(np.argmin(distances))
     feature_hsv = cv2.cvtColor(
         cv2.cvtColor(np.uint8(feature).reshape(1, 1, 3), cv2.COLOR_LAB2BGR), cv2.COLOR_BGR2HSV
@@ -263,9 +303,9 @@ def assign_team(feature, centres, use_hue=True):
     hue = min(hue, 180 - hue)
     # Hue is unstable for low-saturation colours, including striped navy/white kits.
     hue_matches = not use_hue or hue <= 16 or (feature_hsv[1] < 80 and centre_hsv[1] < 80)
-    return (
-        idx if distances[idx] < 50 and abs(distances[0] - distances[1]) > 12 and hue_matches else -1
-    )
+    if distances[idx] >= 40 or not hue_matches:
+        return -1, True
+    return (idx if abs(distances[0] - distances[1]) > 8 else -1), False
 
 
 def _fingerprint(frame):
@@ -331,7 +371,18 @@ def merge_candidates(detector, motion, limit=12):
     return detector[: limit - n_motion] + motion[:n_motion]
 
 
-def run_video(
+def run_video(*args, **kwargs):
+    """Analyse a video (see _run_video).
+
+    The tracker's Kalman filter makes thousands of tiny LAPACK calls. Each woke
+    numpy's OpenBLAS pool, whose threads then spin between calls: 3.5x the CPU
+    time of the work itself, taken from the decoder, the tracker and inference.
+    """
+    with threadpool_limits(limits=1, user_api="blas"):
+        return _run_video(*args, **kwargs)
+
+
+def _run_video(
     path,
     output,
     progress=lambda **kw: None,
@@ -501,6 +552,7 @@ def run_video(
     frame_num = first_frame
     cap.set(cv2.CAP_PROP_POS_FRAMES, first_frame)
     previous_gray = None
+    previous_small = None  # the previous frame's small_grey picture (camera motion)
     previous_frame = None
     previous_boxes = []
     previous_ball = None
@@ -518,9 +570,9 @@ def run_video(
     matrices = []  # per sampled frame: affine mapping the previous frame into this one
     pending = []  # decoded frames awaiting a batched detection
 
-    def process(batch):
-        nonlocal previous_gray, previous_frame, previous_boxes, previous_ball, last_sweep
-        nonlocal scene, reported
+    def infer(batch):
+        """Model work for one batch. It needs nothing from earlier frames, so it
+        runs on a helper thread while the previous batch is tracked (below)."""
         # Calibration already detected some of these frames; only run the rest.
         # Those were read by seeking, which lands a frame late on trimmed
         # variable-frame-rate video: reuse them only for the same picture.
@@ -541,6 +593,12 @@ def run_video(
             tick = time.monotonic()
             ball_batches = ball_detector.detect_batch([b[1] for b in batch], threshold=0.05)
             timings["ballInferenceSeconds"] += time.monotonic() - tick
+        return detections, ball_batches
+
+    def process(batch, inferred):
+        nonlocal previous_gray, previous_frame, previous_boxes, previous_ball, last_sweep
+        nonlocal scene, reported, previous_small
+        detections, ball_batches = inferred
         for (t, frame, number), (boxes, scores, classes), raw_candidates in zip(
             batch, detections, ball_batches
         ):
@@ -548,7 +606,13 @@ def run_video(
             pitch = pitch_colour(frame, mask)
             gray = colour_signature(frame)
             tick = time.monotonic()
-            matrix, motion_ok = camera_motion(previous_frame, frame, previous_boxes)
+            # One grey conversion per frame serves camera motion and motion blobs.
+            grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            small = small_grey(frame, grey)
+            matrix, motion_ok = camera_motion(
+                previous_frame, frame, previous_boxes, small=(previous_small, small)
+            )
+            previous_small = small
             timings["cameraMotionSeconds"] += time.monotonic() - tick
             # A fast pan or zoom defeats motion estimation but keeps the colour
             # make-up of the shot; a real cut changes it. Pixel differences alone
@@ -611,6 +675,7 @@ def run_video(
                 raw_candidates = fuse_ball_candidates(
                     raw_candidates, auxiliary_ball_candidates(boxes, scores, classes, ball_classes)
                 )
+                region = None
                 if mask.any():
                     # Airborne balls remain candidates. Only prolonged stillness
                     # outside this generous field margin identifies a distractor.
@@ -625,7 +690,8 @@ def run_video(
                 motion = []
                 if motion_ok and not cut:
                     motion = difference_candidates(
-                        previous_frame, frame, matrix, detected, diameter, mask=mask
+                        previous_frame, frame, matrix, detected, diameter, mask=mask,
+                        region=region, grey=grey,
                     )
                 candidates = merge_candidates(detector, motion)
                 strong = strong_candidates(candidates)
@@ -678,6 +744,28 @@ def run_video(
                     ),
                 )
 
+    # One batch in flight: while the model works on batch n (on the GPU, or
+    # ONNX Runtime/torch threads), this thread decodes and tracks batch n-1.
+    # The model call needs nothing from tracking, so results are unchanged.
+    # On by default only with CUDA: on the CPU it measured neutral, and on MPS
+    # (both models at once in adaptive mode) it is untested. VISION_PIPELINE=1
+    # forces it on, 0 runs the two one after the other (comparisons).
+    executor = (
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="vision-inference")
+        if os.getenv("VISION_PIPELINE", "1" if device.startswith("cuda") else "0") != "0"
+        else None
+    )
+    in_flight = None  # (batch, future)
+
+    def submit(batch):
+        nonlocal in_flight
+        if executor is None:
+            process(batch, infer(batch))
+            return
+        previous, in_flight = in_flight, (batch, executor.submit(infer, batch))
+        if previous is not None:
+            process(previous[0], previous[1].result())
+
     try:
         # The frame count is only an upper guard: the window ends by decoder time (below).
         while frame_num / meta["fps"] < start_seconds + duration:
@@ -690,7 +778,7 @@ def run_video(
                 # Container frame counts are estimates: trimmed clips (edit lists)
                 # routinely declare several seconds more than they hold. The real
                 # end of the stream is the end of the analysis, reported below.
-                if frames or pending:
+                if frames or pending or in_flight:
                     break
                 raise ValueError("Video decoding stopped before the requested duration.")
             if (frame_num - first_frame) % stride:
@@ -700,7 +788,7 @@ def run_video(
             ok, frame = cap.retrieve()
             timings["decodeSeconds"] += time.monotonic() - tick
             if not ok:
-                if frames or pending:
+                if frames or pending or in_flight:
                     break
                 raise ValueError("Video decoding stopped before the end.")
             # Phone footage is often variable frame rate: use the decoder's
@@ -717,13 +805,19 @@ def run_video(
             last_t = t
             pending.append((t, frame, frame_num))
             if len(pending) >= batch_size:
-                process(pending)
+                submit(pending)
                 pending = []
             frame_num += 1
         if pending:
-            process(pending)
+            submit(pending)
             pending = []
+        if in_flight is not None:
+            batch, future = in_flight
+            in_flight = None
+            process(batch, future.result())
     finally:
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
         cap.release()
     if not frames or not any(f["players"] for f in frames):
         raise ValueError(
@@ -777,14 +871,14 @@ def run_video(
     # In decoder time, like every frame's t: the last sample covers one sampling interval.
     analysed_duration = min(duration, max(0.0, last_t - analysed_start + stride / meta["fps"]))
     corrected_roles = stabilise_roles(frames)
-    vote_teams(frames)
+    vote_teams(frames, centres, use_hue=not role_aware)
     metrics = derive_metrics(frames, effective_fps, analysed_duration, start_seconds=analysed_start)
     if ball_detector is None:
         # The ball was never looked for: possession was not measured (not 0).
         metrics.update(teamSeconds=None, possessionCoverage=None, possessionShare=[None, None], possessions=None)
     result = {
         "schemaVersion": 1,
-        "pipelineVersion": "local-vision-2.7",
+        "pipelineVersion": "local-vision-2.8",
         "playerTracking": {"appearance": isinstance(tracker, ByteTracker), "roleCorrections": corrected_roles},
         "profile": profile,
         "performance": {

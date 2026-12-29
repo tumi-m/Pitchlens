@@ -51,7 +51,9 @@ PARAMS = {
     # A single-frame touch counts when the ball clearly changes direction there.
     "touchTurnDegrees": 30.0,
     "touchMinSpeed": 2.0,  # m/s on both sides of the turn
-    "minControlSeconds": 0.3,
+    # Control is counted in sightings at every sampling rate: a seconds-based
+    # minimum asked for 3-4 at Detailed and discarded short controls (E20).
+    "minControlSamples": 2,
     # A control spell survives this many unseen samples (ball hidden at the feet).
     "bridgeSamples": 3,
     # Passes and turnovers.
@@ -505,6 +507,12 @@ def fragment_positions(projected):
     return tracks
 
 
+def _unlabelled(p):
+    """A player (or keeper) detection without a kit label: still a body at the
+    ball. Referees are not."""
+    return p["team"] not in (0, 1) and p.get("role", "player") in ("player", "person", "goalkeeper")
+
+
 def control_states(projected, player_of, calibration_error=0.0):
     """Per-frame ball state: control (by whom), contested, loose or unknown.
 
@@ -542,7 +550,9 @@ def control_states(projected, player_of, calibration_error=0.0):
                 (
                     (math.dist(p["xy"], bxy), k, p)
                     for k, p in enumerate(f["players"])
-                    if p["team"] in (0, 1) and p["xy"] and math.dist(p["xy"], bxy) <= duel
+                    if (p["team"] in (0, 1) or _unlabelled(p))
+                    and p["xy"]
+                    and math.dist(p["xy"], bxy) <= duel
                 ),
                 key=lambda x: (x[0], x[1]),
             )
@@ -550,6 +560,13 @@ def control_states(projected, player_of, calibration_error=0.0):
                 states.append({"state": "loose", "ball": bxy})
                 continue
             d0, _, p0 = near[0]
+            if p0["team"] not in (0, 1):
+                # The player at the ball has no kit label in this frame: whoever has it,
+                # it is not the next labelled player (often an opponent marking him). Like
+                # an unseen ball, this neither ends nor confirms a control (E23).
+                states.append({"state": "unknown", "unlabelled": True, "ball": bxy})
+                continue
+            near = [x for x in near if x[2]["team"] in (0, 1)]
             rivals = [x for x in near[1:] if x[2]["team"] != p0["team"]]
             if rivals:
                 states.append({"state": "contested", "ball": bxy, "teams": [p0["team"], rivals[0][2]["team"]]})
@@ -582,9 +599,23 @@ def control_states(projected, player_of, calibration_error=0.0):
                 }
             )
         else:
-            owner = image_owner([{"id": p["id"], "team": p["team"], "box": p["box"]} for p in f["players"]], b["raw"])
+            # Unlabelled players compete for the ball too (as a stand-in team): when one
+            # is nearest, the frame says nothing about which team has it (E23).
+            candidates = [
+                {
+                    "id": p["id"],
+                    "team": p["team"] if p["team"] in (0, 1) else 0,
+                    "box": p["box"],
+                    "unlabelled": p["team"] not in (0, 1),
+                }
+                for p in f["players"]
+                if p["team"] in (0, 1) or _unlabelled(p)
+            ]
+            owner = image_owner(candidates, b["raw"])
             if owner is None:
                 states.append({"state": "loose", "image": True})
+            elif owner["unlabelled"]:
+                states.append({"state": "unknown", "unlabelled": True, "image": True})
             else:
                 states.append(
                     {"state": "control", "player": player_of.get(owner["id"], owner["id"]), "fragment": owner["id"], "team": owner["team"], "image": True}
@@ -594,7 +625,7 @@ def control_states(projected, player_of, calibration_error=0.0):
 
 def control_spells(projected, states, sample_fps):
     """Runs of control by one player, bridging a few frames where the ball is hidden."""
-    minimum = max(2, math.ceil(PARAMS["minControlSeconds"] * sample_fps))
+    minimum = PARAMS["minControlSamples"]
     bridge = PARAMS["bridgeSamples"] + 1
     spells, current = [], None
     for i, (f, s) in enumerate(zip(projected, states)):
@@ -1721,6 +1752,8 @@ def prepare(result, calibration=None, direction=None):
     live = stoppages(projected, sample_fps)
     owner, sequences, possession_seconds, in_play_seconds = possession_sequences(projected, spells, in_play, sample_fps, live)
     events, kickoffs = detect_events(projected, states, spells, template, directions, sample_fps, in_play, dead_intervals)
+    teams = result.get("teams") if isinstance(result.get("teams"), list) else []
+    metrics = result.get("metrics") if isinstance(result.get("metrics"), dict) else {}
     return {
         "projected": projected,
         "template": template,
@@ -1739,6 +1772,11 @@ def prepare(result, calibration=None, direction=None):
         "duration": duration,
         "start": start,
         "positions": compact_positions(projected, player_of) if template else None,
+        # What the report page needs from result.json to draw before that (large) file arrives.
+        "teams": [{"colour": teams[i].get("colour") if i < len(teams) and isinstance(teams[i], dict) else None} for i in range(2)],
+        "ball_search": result.get("ballSearch"),
+        "ball_frames": metrics.get("ballFrames"),
+        "player_load": metrics.get("playerLoad"),
     }
 
 
@@ -1783,6 +1821,15 @@ def finish(base, review=None, include_positions=True):
             "pendingByType": dict(Counter(e["type"] for e in events if e["status"] == "proposed" and e.get("needsReview", True))),
         },
         "positions": base["positions"] if include_positions else None,
+        # Copied from the result so the report renders from the analysis alone:
+        # kit colours (Kit A first), the analysed span, the ball search ("none" is
+        # a player-load job), retained ball frames and per-kit running distance.
+        "teams": base.get("teams"),
+        "analysedStart": base["start"],
+        "analysedDuration": base["duration"],
+        "ballSearch": base.get("ball_search"),
+        "ballFrames": base.get("ball_frames"),
+        "playerLoad": base.get("player_load"),
     }
 
 

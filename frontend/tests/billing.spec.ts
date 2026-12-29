@@ -88,3 +88,50 @@ test("untrusted checkout destinations leave the browser on Pitchlens", async ({ 
   await expect(page.getByRole("main").getByRole("alert")).toHaveText("The checkout destination could not be verified.");
   await expect(page).toHaveURL(/\/billing$/);
 });
+
+const LIVE = `pllive-${"b".repeat(32)}`;
+test("live payments sell a match credit, and a receipt moves credits to a new device", async ({ page }) => {
+  let balance = 0;
+  await page.route("**/api/vision/billing/summary", (route) => route.fulfill({ json: {
+    mode: "live", liveEnabled: true, required: true, configured: true, currency: "ZAR", priceCents: 9900, balance,
+    orders: [{ reference: LIVE, amount: 9900, state: "refunded", created: 1000 }],
+  } }));
+  await page.route("**/api/vision/billing/restore", (route) => {
+    const body = route.request().postDataJSON();
+    if (body.email !== "coach@example.com") return route.fulfill({ status: 404, json: { detail: "Payment not found" } });
+    balance = 2;
+    return route.fulfill({ json: { balance } });
+  });
+  await page.goto("/billing");
+  await expect(page.getByRole("heading", { name: "Match credits" })).toBeVisible();
+  await expect(page.getByText(/One match credit · R\s*99[.,]00/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Buy one match credit" })).toBeVisible();
+  await expect(page.getByText(/· Refunded/)).toBeVisible();
+  await expect(page.getByRole("main")).not.toContainText(/sandbox|test/i);
+  await page.getByText("Bought credits on another device?").click();
+  await page.getByLabel("Payment reference").fill(` ${LIVE} `);
+  await page.getByLabel("Email you paid with").fill("wrong@example.com");
+  await page.getByRole("button", { name: "Move my credits here" }).click();
+  await expect(page.getByText(/No payment matches/)).toBeVisible();
+  await page.getByLabel("Email you paid with").fill("coach@example.com");
+  await page.getByRole("button", { name: "Move my credits here" }).click();
+  await expect(page.getByTestId("sandbox-balance")).toHaveText("2 credits");
+});
+
+test("the upload page says what a report costs before the upload, and only where credits are needed", async ({ page }) => {
+  let required = true;
+  let balance = 0;
+  await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: true, gpu: true, profiles: ["general", "broadcast"], creditsRequired: required } }));
+  await page.route("**/api/vision/billing/summary", (r) => r.fulfill({ json: { mode: "live", configured: true, required, priceCents: 9900, balance, orders: [] } }));
+  await page.goto("/upload");
+  const note = page.getByTestId("credit-note");
+  await expect(note).toContainText(/one match credit \(R\s*99[.,]00\)/);
+  await expect(note.getByRole("link", { name: "Buy a credit" })).toHaveAttribute("href", "/billing");
+  balance = 3;
+  await page.reload();
+  await expect(note).toContainText("uses 1 of your 3 match credits");
+  required = false;
+  await page.reload();
+  await expect(page.getByText(/Analysis runs on a GPU/)).toBeVisible();
+  await expect(note).toHaveCount(0);
+});
