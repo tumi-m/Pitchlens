@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowRight, Film, Flag, Download } from "lucide-react";
+import { ArrowRight, Film, Flag, Share2 } from "lucide-react";
 import { Navbar } from "@/components/ui/Navbar";
 import { LivePitch } from "@/components/vision/LivePitch";
 export default function HomePage() {
@@ -14,28 +14,28 @@ export default function HomePage() {
                 For the game after the game
               </p>
               <h1 className="text-5xl sm:text-6xl font-bold tracking-tight leading-[1.08] mb-6">
-                See the moment.
+                Your match,
                 <br />
-                <span className="text-pitch-green">Improve the next.</span>
+                <span className="text-pitch-green">ready for the group chat.</span>
               </h1>
               <p className="text-pitch-muted text-lg max-w-lg leading-relaxed mb-8">
-                Run computer vision across your match footage. Detect players
-                and the ball, follow kit groups, and inspect automatically
-                discovered event candidates.
+                Tag the goals in your match video and get one short highlights
+                video with the score on screen. It is free and nothing is
+                uploaded. Want more? Order an AI report on the same match.
               </p>
               <div className="flex flex-wrap gap-3">
-                <Link href="/upload" className="pitch-button-primary py-3 px-6">
-                  Analyse a match <ArrowRight size={18} />
+                <Link href="/reel" className="pitch-button-primary py-3 px-6">
+                  Make match highlights <ArrowRight size={18} />
                 </Link>
                 <Link
-                  href="/dashboard"
+                  href="/upload"
                   className="pitch-button-secondary py-3 px-6"
                 >
-                  Your matches
+                  Get an AI report
                 </Link>
               </div>
               <p className="text-sm text-pitch-muted mt-5">
-                No account needed · Manual review keeps video on your device
+                No account needed · Highlights are made on your own device
               </p>
             </div>
             <div className="rounded-3xl border border-pitch-indigo-soft/40 bg-pitch-indigo-deep/30 p-7">
@@ -57,18 +57,18 @@ export default function HomePage() {
             {[
               {
                 icon: Film,
-                title: "Bring your footage",
-                text: "Upload an H.264 MP4. The Pitchlens vision worker analyses the full video with detection models, not sample statistics.",
+                title: "Choose your video",
+                text: "Any match video on your phone or laptop, however long. It is read where it is, so a 3 GB recording costs you no data.",
               },
               {
                 icon: Flag,
-                title: "Detect and track",
-                text: "Automatically detect players and the ball, group kit colours and discover possible passes and turnovers.",
+                title: "Tap the moments",
+                text: "Watch at up to 4× speed. Tap Goal, Chance, Save or Skill and add the player's name. The score keeps itself.",
               },
               {
-                icon: Download,
-                title: "Take your review with you",
-                text: "Export a structured review with timestamps and notes. Optional AI inspects sample frames for players and the ball.",
+                icon: Share2,
+                title: "Share it",
+                text: "Get one video with the score and scorers on screen, sized for WhatsApp and Instagram.",
               },
             ].map(({ icon: Icon, title, text }) => (
               <div key={title}>

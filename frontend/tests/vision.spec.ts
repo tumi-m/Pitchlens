@@ -789,7 +789,7 @@ test("leaving for another page of the site keeps the upload going, and the uploa
   await expect.poll(() => received, { timeout: 10_000 }).toBe(PIECE);
   const left = Date.now();
   await page.getByRole("button", { name: "Toggle mobile menu" }).click();
-  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("link", { name: "Your matches", exact: true }).first().click();
   await expect(page).toHaveURL(/\/dashboard$/);
   await expect(page.getByTestId("nav-upload")).toContainText("Uploading");
   // Back on the upload page: the same upload, not a new reservation.
@@ -823,7 +823,7 @@ test("an upload that finishes after the page was left links to its report from t
   await page.getByRole("button", { name: "Analyse video automatically", exact: true }).click();
   await expect.poll(() => sending).toBe(true);
   await page.getByRole("button", { name: "Toggle mobile menu" }).click();
-  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("link", { name: "Your matches", exact: true }).first().click();
   const link = page.getByTestId("nav-upload");
   await expect(link).toHaveText("Analysis started · open report", { timeout: 10_000 });
   await expect(link).toHaveAttribute("href", `/vision/${ID}`);

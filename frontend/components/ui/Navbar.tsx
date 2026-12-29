@@ -3,7 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
-import { LayoutDashboard, Upload, LogOut, Moon, Sun, Menu, X } from 'lucide-react';
+import { Film, LayoutDashboard, Upload, LogOut, Moon, Sun, Menu, X } from 'lucide-react';
 import { useAuthContext } from '@/components/auth/AuthProvider';
 import { useTheme } from '@/components/ui/ThemeProvider';
 import { AuthModal } from '@/components/auth/AuthModal';
@@ -49,8 +49,9 @@ function UploadStatus({ pathname }: { pathname: string }) {
 }
 
 const navLinks = [
-  { href: '/upload', label: 'Upload', icon: Upload },
-  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/reel', label: 'Highlights', icon: Film },
+  { href: '/upload', label: 'AI report', icon: Upload },
+  { href: '/dashboard', label: 'Your matches', icon: LayoutDashboard },
 ];
 
 export function Navbar() {

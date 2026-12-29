@@ -93,7 +93,7 @@ test("mobile navigation and review form fit viewport", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page.getByRole("button", { name: "Toggle mobile menu" }).click();
-  await page.getByRole("link", { name: "Upload", exact: true }).click();
+  await page.getByRole("link", { name: "AI report", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Let the footage do the talking." }),
   ).toBeVisible();
