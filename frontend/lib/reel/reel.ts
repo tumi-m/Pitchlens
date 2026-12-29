@@ -10,7 +10,33 @@ export type Moment = {
   t: number;
   player: string;
 };
-export type ReelMatch = { teams: [string, string]; moments: Moment[] };
+/** `colours` are the two kits, as #rrggbb. */
+export type ReelMatch = { teams: [string, string]; colours: [string, string]; moments: Moment[] };
+/** Colours may be left out: the defaults stand in. */
+export type ReelInput = Omit<ReelMatch, "colours"> & Partial<Pick<ReelMatch, "colours">>;
+
+export const DEFAULT_COLOURS: [string, string] = ["#e5484d", "#3b82f6"];
+export const KIT_COLOURS: { name: string; hex: string }[] = [
+  { name: "Red", hex: "#e5484d" },
+  { name: "Orange", hex: "#f97316" },
+  { name: "Yellow", hex: "#facc15" },
+  { name: "Green", hex: "#22a35a" },
+  { name: "Blue", hex: "#3b82f6" },
+  { name: "Purple", hex: "#7c3aed" },
+  { name: "White", hex: "#f8fafc" },
+  { name: "Black", hex: "#16181d" },
+];
+
+/** How bright a colour looks, 0 to 1 (WCAG relative luminance). */
+export function luminance(hex: string) {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+/** Text on a kit colour: white while it keeps 3:1 (enough for large bold text), else black. */
+export const inkOn = (hex: string) => (luminance(hex) > 0.3 ? "#0a0c12" : "#ffffff");
 
 export const KINDS: { kind: MomentKind; label: string }[] = [
   { kind: "goal", label: "Goal" },
@@ -47,6 +73,82 @@ export function clipsFor(moments: Moment[], duration: number): Clip[] {
 
 export const reelSeconds = (clips: Clip[]) => clips.reduce((sum, c) => sum + c.to - c.from, 0);
 
+// ------------------------------------------------ the share reel's extra parts
+export const OPENING_SECONDS = 1.6;
+export const CLOSING_SECONDS = 3;
+export const REPLAY_SLOWDOWN = 2;
+const REPLAY_BEFORE = 3;
+const REPLAY_AFTER = 1.5;
+
+export type Replay = { from: number; to: number; goal: Moment };
+
+/** The stretch shown again slowly after a clip: around its last goal, or null without one. */
+export function replayFor(clip: Clip): Replay | null {
+  const goal = byTime(clip.moments).filter((m) => m.kind === "goal").pop();
+  if (!goal) return null;
+  const from = Math.max(clip.from, goal.t - REPLAY_BEFORE);
+  const to = Math.min(clip.to, goal.t + REPLAY_AFTER);
+  return to - from < 0.5 ? null : { from, to, goal };
+}
+
+/**
+ * How long the share reel plays: opening card, clips, replays and closing card.
+ * `extras` false: only the clips, for a recording whose sound cannot pause.
+ */
+export function shareSeconds(clips: Clip[], { replays = true, extras = true }: { replays?: boolean; extras?: boolean } = {}) {
+  if (!clips.length || !extras) return reelSeconds(clips);
+  const again = replays ? clips.map(replayFor) : [];
+  return (
+    OPENING_SECONDS + reelSeconds(clips) + CLOSING_SECONDS +
+    again.reduce((sum, r) => sum + (r ? (r.to - r.from) * REPLAY_SLOWDOWN : 0), 0)
+  );
+}
+
+export const POP_SECONDS = 1.2;
+const POP_RISE = 0.15;
+/** How strongly the score reacts, 0 to 1, a time after a goal: up at once, then easing back. */
+export function goalPop(since: number) {
+  if (!(since > 0 && since < POP_SECONDS)) return 0;
+  if (since < POP_RISE) return 1 - (1 - since / POP_RISE) ** 2;
+  const back = (since - POP_RISE) / (POP_SECONDS - POP_RISE);
+  return 1 - back * back * (3 - 2 * back);
+}
+
+/** The match minute as people say it: the first minute is 1′. */
+export const minuteOf = (t: number) => `${Math.floor(t / 60) + 1}′`;
+
+/** A side's goals by scorer, in the order they first scored. Goals without a name are "Goal". */
+export function scorersOf(moments: Moment[], side: Side): { name: string; minutes: string }[] {
+  const scorers = new Map<string, string[]>();
+  for (const m of byTime(moments)) {
+    if (m.kind !== "goal" || m.side !== side) continue;
+    const name = m.player.trim() || "Goal";
+    scorers.set(name, [...(scorers.get(name) ?? []), minuteOf(m.t)]);
+  }
+  return [...scorers].map(([name, minutes]) => ({ name, minutes: minutes.join(" ") }));
+}
+
+/** Lays items out in at most `lines` lines; those that do not fit become "+N more". */
+export function flow(items: string[], lines: number, fits: (line: string) => boolean): string[] {
+  for (let shown = items.length; shown >= 0; shown--) {
+    const rows: string[] = [];
+    const rest = items.length - shown;
+    for (const item of rest ? [...items.slice(0, shown), `+${rest} more`] : items) {
+      const joined = `${rows[rows.length - 1]}, ${item}`;
+      if (rows.length && fits(joined)) rows[rows.length - 1] = joined;
+      else rows.push(item);
+    }
+    if (rows.length <= lines) return rows;
+  }
+  return [];
+}
+
+/** Shares lines between two lists: half each, and what one does not need goes to the other. */
+export function shareLines([a, b]: [number, number], lines: number): [number, number] {
+  const first = Math.min(a, Math.max(Math.ceil(lines / 2), lines - b));
+  return [first, Math.min(b, lines - first)];
+}
+
 /** The score at a time in the video, from the tagged goals (a goal counts from its moment). */
 export function scoreAt(moments: Moment[], t: number): [number, number] {
   const score: [number, number] = [0, 0];
@@ -55,15 +157,17 @@ export function scoreAt(moments: Moment[], t: number): [number, number] {
 }
 export const finalScore = (moments: Moment[]) => scoreAt(moments, Infinity);
 
-/** The caption for a clip at a time: the latest moment reached, else the first one coming. */
-export function captionAt(clip: Clip, t: number, teams: [string, string]): string {
+/** What a clip is about at a time: the latest moment reached, else the first one coming. */
+export function momentAt(clip: Clip, t: number): Moment {
   const reached = clip.moments.filter((m) => m.t <= t);
-  const moment = reached[reached.length - 1] ?? clip.moments[0];
-  return `${kindLabel(moment.kind)} · ${moment.player.trim() || teams[moment.side]}`;
+  return reached[reached.length - 1] ?? clip.moments[0];
 }
+export const captionOf = (moment: Moment, teams: [string, string]) =>
+  `${kindLabel(moment.kind)} · ${moment.player.trim() || teams[moment.side]}`;
+export const captionAt = (clip: Clip, t: number, teams: [string, string]) => captionOf(momentAt(clip, t), teams);
 
 /** Ready to paste into the team's group chat. */
-export function reelSummary({ teams, moments }: ReelMatch): string {
+export function reelSummary({ teams, moments }: Pick<ReelMatch, "teams" | "moments">): string {
   const [a, b] = finalScore(moments);
   const lines = [`${teams[0]} ${a}–${b} ${teams[1]}`];
   for (const side of [0, 1] as const) {
@@ -78,15 +182,17 @@ export function reelSummary({ teams, moments }: ReelMatch): string {
   return lines.join("\n");
 }
 
-export const reelFileName = (teams: [string, string]) =>
-  `${teams.join(" vs ").replace(/[^\p{L}\p{N} -]/gu, "").trim().replace(/\s+/g, "-") || "match"}-highlights.mp4`;
+const fileBase = (teams: [string, string]) =>
+  teams.join(" vs ").replace(/[^\p{L}\p{N} -]/gu, "").trim().replace(/\s+/g, "-") || "match";
+export const reelFileName = (teams: [string, string]) => `${fileBase(teams)}-highlights.mp4`;
+export const posterFileName = (teams: [string, string]) => `${fileBase(teams)}-poster.png`;
 
 // ---------------------------------------------------------------- saved tags
 // Only the tags are saved. The video stays where it is on the phone: copying a
 // 3 GB match into browser storage fails on most of them.
 const STORE = "pitchlens-reels";
 const KEEP = 20;
-type Saved = Record<string, ReelMatch & { at: number }>;
+type Saved = Record<string, ReelInput & { at: number }>;
 
 export const reelKey = (file: { name: string; size: number }) => `${file.name}|${file.size}`;
 
@@ -108,11 +214,16 @@ export function loadReel(key: string): ReelMatch | null {
       m && typeof m.id === "string" && Number.isFinite(m.t) && m.t >= 0 && (m.side === 0 || m.side === 1) &&
       typeof m.player === "string" && KINDS.some((k) => k.kind === m.kind),
   );
-  return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], moments };
+  // Tags saved before teams had colours have none.
+  const colour = (side: Side) => {
+    const hex: unknown = Array.isArray(saved.colours) ? saved.colours[side] : null;
+    return typeof hex === "string" && /^#[0-9a-f]{6}$/i.test(hex) ? hex : DEFAULT_COLOURS[side];
+  };
+  return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], colours: [colour(0), colour(1)], moments };
 }
 
 /** false when the browser refused to save (private window, storage full). */
-export function saveReel(key: string, match: ReelMatch): boolean {
+export function saveReel(key: string, match: ReelInput): boolean {
   try {
     const all = { ...readAll(), [key]: { ...match, at: Date.now() } };
     const recent = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, KEEP);

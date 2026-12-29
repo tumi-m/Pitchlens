@@ -2,16 +2,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, Film, Loader2, Pause, Play, Share2, Trash2 } from "lucide-react";
 import { clockTime, sizeLabel } from "@/lib/review/vision";
-import { ReelError, cutReel, measureSeconds, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
+import { ReelError, cutReel, measureSeconds, takesExtras, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
 import {
-  KINDS, MAX_MOMENTS, byTime, clipsFor, finalScore, kindLabel, loadReel, reelFileName, reelKey, reelSeconds, reelSummary, saveReel,
-  type Moment, type MomentKind, type Side,
+  CLIP_BEFORE, DEFAULT_COLOURS, KINDS, MAX_MOMENTS, byTime, clipsFor, finalScore, kindLabel, loadReel, reelFileName, reelKey, reelSeconds,
+  reelSummary, saveReel, shareSeconds,
+  type Moment, type MomentKind, type ReelMatch, type Side,
 } from "@/lib/reel/reel";
+import { Stripe } from "./Kit";
+import { Poster } from "./Poster";
+import { Scoreboard } from "./Scoreboard";
+import { Scrubber } from "./Scrubber";
 
 const SPEEDS = [1, 2, 4];
 /** The original-quality reel is built in memory: past this a phone runs out. */
 const MAX_ORIGINAL_BYTES = 400 * 1024 * 1024;
 const DEFAULT_TEAMS: [string, string] = ["Home", "Away"];
+const TAG_KEYS: Record<string, MomentKind> = { g: "goal", c: "chance", s: "save", k: "highlight" };
+const swap = <T,>(pair: [T, T], side: Side, value: T): [T, T] => (side === 0 ? [value, pair[1]] : [pair[0], value]);
 
 export function ReelMaker() {
   const player = useRef<HTMLVideoElement>(null);
@@ -23,13 +30,17 @@ export function ReelMaker() {
   const [playing, setPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [teams, setTeams] = useState<[string, string]>(DEFAULT_TEAMS);
+  const [colours, setColours] = useState<[string, string]>(DEFAULT_COLOURS);
   const [moments, setMoments] = useState<Moment[]>([]);
+  const [ticks, setTicks] = useState<[number, number]>([0, 0]);
+  const [replays, setReplays] = useState(true);
+  const [extras, setExtras] = useState(true);
   const [side, setSide] = useState<Side>(0);
   const [saved, setSaved] = useState(true);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
-  const [reel, setReel] = useState<(ReelFile & { url: string; file: File; made: string }) | null>(null);
+  const [reel, setReel] = useState<(ReelFile & { url: string; file: File; quality: ReelQuality; made: string }) | null>(null);
 
   const names = useMemo<[string, string]>(
     () => [teams[0].trim() || DEFAULT_TEAMS[0], teams[1].trim() || DEFAULT_TEAMS[1]],
@@ -37,18 +48,23 @@ export function ReelMaker() {
   );
   const ordered = useMemo(() => byTime(moments), [moments]);
   const clips = useMemo(() => clipsFor(moments, duration), [moments, duration]);
-  const seconds = reelSeconds(clips);
+  const match = useMemo<ReelMatch>(() => ({ teams: names, colours, moments: ordered }), [names, colours, ordered]);
   const score = finalScore(moments);
-  const originalBytes = file && duration ? (file.size / duration) * seconds : 0;
+  const originalBytes = file && duration ? (file.size / duration) * reelSeconds(clips) : 0;
+  const hasGoal = score[0] + score[1] > 0;
   // What the finished video shows: change it and the video on screen is out of date.
-  const contents = JSON.stringify([names, ordered]);
+  const contents = {
+    share: JSON.stringify([match, replays && hasGoal]),
+    original: JSON.stringify(clips.map((c) => [c.from, c.to])),
+  };
+  const outdated = !!reel && reel.made !== contents[reel.quality];
 
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   useEffect(() => () => { if (reel) URL.revokeObjectURL(reel.url); }, [reel]);
   useEffect(() => () => building.current?.abort(), []);
   useEffect(() => {
-    if (file) setSaved(saveReel(reelKey(file), { teams, moments }));
-  }, [file, teams, moments]);
+    if (file) setSaved(saveReel(reelKey(file), { teams, colours, moments }));
+  }, [file, teams, colours, moments]);
 
   function choose(next: File | undefined) {
     if (!next) return;
@@ -60,7 +76,10 @@ export function ReelMaker() {
     setNow(0);
     setPlaying(false); // changing the video stops it without a pause event
     setTeams(earlier?.teams ?? DEFAULT_TEAMS);
+    setColours(earlier?.colours ?? DEFAULT_COLOURS);
     setMoments(earlier?.moments ?? []);
+    setTicks([0, 0]);
+    setExtras(true);
     setReel(null);
     setError("");
     setStatus(earlier?.moments.length ? `Your ${earlier.moments.length} tagged moments are back.` : "");
@@ -87,6 +106,8 @@ export function ReelMaker() {
     if (player.current !== el || el.src !== url) return; // another video was chosen meanwhile
     setDuration(length);
     if (!length) setError("This recording does not say how long it is. Save it again as an MP4 and choose that.");
+    const can = await takesExtras(of).catch(() => true); // what is wrong with the file is said when it is cut
+    if (player.current === el && el.src === url) setExtras(can);
   }
 
   function setRate(rate: number) {
@@ -96,10 +117,38 @@ export function ReelMaker() {
 
   function tag(kind: MomentKind) {
     if (moments.length >= MAX_MOMENTS) return setStatus(`A reel holds up to ${MAX_MOMENTS} moments.`);
-    const t = Math.round((player.current?.currentTime ?? now) * 100) / 100;
+    // Down, never up: a goal tagged when the video has ended must not lie after its end.
+    const t = Math.floor((player.current?.currentTime ?? now) * 100) / 100;
     setMoments((all) => [...all, { id: crypto.randomUUID(), kind, side, t, player: "" }]);
+    if (kind === "goal") setTicks((n) => swap(n, side, n[side] + 1));
     setStatus(`${kindLabel(kind)} for ${names[side]} at ${clockTime(t)}`);
   }
+  const skip = (by: number) => seek((player.current?.currentTime ?? 0) + by);
+
+  useEffect(() => {
+    if (!file) return;
+    const press = (e: KeyboardEvent) => {
+      const on = e.target instanceof Element ? e.target : null;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      // Typing a name, or playing the finished video with its own controls.
+      if (on?.closest("input:not([type=range]):not([type=checkbox]):not([type=file]), textarea, select, video, [contenteditable]")) return;
+      const key = e.key.toLowerCase();
+      if (key === " ") {
+        // Whoever moves around by keyboard presses the focused button with it.
+        if (on?.closest("button, a, input:not([type=range])")) return;
+        if (!e.repeat) toggle();
+      } else if (key === "arrowleft") skip(-10);
+      else if (key === "arrowright") skip(30);
+      else if (e.repeat) return;
+      else if (key === "1" || key === "2") setSide(key === "1" ? 0 : 1);
+      else if (TAG_KEYS[key] && duration) tag(TAG_KEYS[key]);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  });
+
   const change = (id: string, patch: Partial<Moment>) =>
     setMoments((all) => all.map((m) => (m.id === id ? { ...m, ...patch } : m)));
 
@@ -112,7 +161,8 @@ export function ReelMaker() {
     setReel(null);
     setProgress(0);
     try {
-      const made = await cutReel(file, clips, { teams: names, moments: ordered }, quality, {
+      const made = await cutReel(file, clips, match, quality, {
+        replays,
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
       });
@@ -121,7 +171,8 @@ export function ReelMaker() {
         ...made,
         url: URL.createObjectURL(made.blob),
         file: new File([made.blob], reelFileName(names), { type: "video/mp4" }),
-        made: contents,
+        quality,
+        made: contents[quality],
       });
       setStatus("Your highlights are ready.");
     } catch (e) {
@@ -162,6 +213,7 @@ export function ReelMaker() {
         onChange={(e) => {
           choose(e.target.files?.[0]);
           e.target.value = "";
+          e.target.blur();
         }}
       />
     </label>
@@ -182,7 +234,14 @@ export function ReelMaker() {
     );
 
   return (
-    <div className="max-w-6xl mx-auto grid lg:grid-cols-[minmax(0,1fr)_380px] gap-6 pt-2">
+    <div
+      className="max-w-6xl mx-auto grid lg:grid-cols-[minmax(0,1fr)_380px] gap-6 pt-2"
+      onClick={(e) => {
+        // A button keeps the focus after a mouse click, and Space would press it again instead of playing.
+        const on = document.activeElement;
+        if (e.detail && on instanceof HTMLElement && on.matches("button, [type=checkbox]")) on.blur();
+      }}
+    >
       <section className="space-y-3 min-w-0">
         <div className="sticky top-16 z-10 -mx-4 sm:mx-0 bg-pitch-black sm:rounded-2xl overflow-hidden">
           <video
@@ -198,19 +257,10 @@ export function ReelMaker() {
             onClick={toggle}
             onError={() => setError("This browser cannot play this video. Try Safari or Chrome, or save the video as an H.264 MP4.")}
           />
-          <div className="px-4 pt-2 pb-3 space-y-2">
-            <input
-              type="range"
-              aria-label="Position in the match"
-              className="w-full h-6 accent-green-500"
-              min={0}
-              max={duration || 1}
-              step={0.1}
-              value={Math.min(now, duration || 1)}
-              onChange={(e) => seek(Number(e.target.value))}
-            />
+          <div className="px-4 pt-2 pb-3 space-y-1">
+            <Scrubber now={now} duration={duration} moments={ordered} teams={names} colours={colours} onSeek={seek} />
             <div className="flex items-center gap-2">
-              <button className="pitch-button-secondary min-h-11 px-3" onClick={() => seek((player.current?.currentTime ?? 0) - 10)}>−10 s</button>
+              <button className="pitch-button-secondary min-h-11 px-3" onClick={() => skip(-10)}>−10 s</button>
               <button
                 className="pitch-button-secondary min-h-11 px-4"
                 aria-label={playing ? "Pause" : "Play"}
@@ -218,7 +268,7 @@ export function ReelMaker() {
               >
                 {playing ? <Pause size={18} /> : <Play size={18} />}
               </button>
-              <button className="pitch-button-secondary min-h-11 px-3" onClick={() => seek((player.current?.currentTime ?? 0) + 30)}>+30 s</button>
+              <button className="pitch-button-secondary min-h-11 px-3" onClick={() => skip(30)}>+30 s</button>
               <button
                 className="pitch-button-secondary min-h-11 px-3"
                 aria-label={`Playback speed ${speed}×`}
@@ -237,8 +287,9 @@ export function ReelMaker() {
               key={s}
               aria-pressed={side === s}
               onClick={() => setSide(s)}
-              className={`${side === s ? "pitch-button-primary" : "pitch-button-secondary"} min-h-12 min-w-0`}
+              className={`${side === s ? "bg-white/15 text-white ring-2 ring-inset ring-white/70" : "bg-white/5 text-pitch-muted hover:bg-white/10"} flex items-center gap-3 min-h-12 min-w-0 px-3 rounded-xl font-semibold transition-colors`}
             >
+              <Stripe colour={colours[s]} className="w-1.5 h-6 rounded-sm" />
               <span className="truncate">{names[s]}</span>
             </button>
           ))}
@@ -250,34 +301,35 @@ export function ReelMaker() {
             </button>
           ))}
         </div>
-        <p role="status" className="text-sm text-pitch-green min-h-5">{status}</p>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <p role="status" className="text-sm text-pitch-green min-h-5">{status}</p>
+          <p className="hidden lg:block text-xs text-pitch-muted">
+            Keys: Space plays, ← → skip, 1 2 pick the team, G goal, C chance, S save, K skill
+          </p>
+        </div>
       </section>
 
       <aside className="space-y-5 min-w-0">
-        <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-3">
-          {([0, 1] as const).map((s) => (
-            <label key={s} className={`text-xs text-pitch-muted ${s === 1 ? "order-3" : ""}`}>
-              Team {s + 1}
-              <input
-                className="pitch-input w-full mt-1"
-                value={teams[s]}
-                maxLength={40}
-                onChange={(e) => setTeams((t) => (s === 0 ? [e.target.value, t[1]] : [t[0], e.target.value]))}
-              />
-            </label>
-          ))}
-          <p className="order-2 text-3xl font-bold tabular-nums pb-2" data-testid="reel-score">{score[0]}–{score[1]}</p>
-        </div>
+        <Scoreboard
+          teams={teams}
+          names={names}
+          colours={colours}
+          score={score}
+          ticks={ticks}
+          onName={(s, name) => setTeams((t) => swap(t, s, name))}
+          onColour={(s, hex) => setColours((c) => swap(c, s, hex))}
+        />
 
         {ordered.length === 0 ? (
           <p className="text-sm text-pitch-muted">
-            Pick the team, then tap Goal, Chance, Save or Skill just after it happens. Each clip starts 9 seconds before your tap.
+            Pick the team, then tap Goal, Chance, Save or Skill just after it happens. Each clip starts {CLIP_BEFORE} seconds before your tap.
           </p>
         ) : (
           <ul className="divide-y divide-white/10" aria-label="Tagged moments">
             {ordered.map((m) => (
               <li key={m.id} className="py-2 flex items-center gap-2">
-                <button className="min-h-11 text-left text-sm shrink-0 w-28" onClick={() => seek(m.t - 9)}>
+                <Stripe colour={colours[m.side]} className="w-1 h-9 rounded-sm" />
+                <button className="min-h-11 text-left text-sm shrink-0 w-28" onClick={() => seek(m.t - CLIP_BEFORE)}>
                   <span className="block font-medium">{kindLabel(m.kind)} <span className="text-pitch-green tabular-nums">{clockTime(m.t)}</span></span>
                   <span className="block text-xs text-pitch-muted truncate">{names[m.side]}</span>
                 </button>
@@ -313,9 +365,20 @@ export function ReelMaker() {
           </div>
         ) : (
           <div className="space-y-3">
-            <button className={`${reel?.made === contents ? "pitch-button-secondary" : "pitch-button-primary"} w-full min-h-12 text-base`} disabled={!clips.length} onClick={() => void build("share")}>
-              <Film size={18} /> {reel ? "Make highlights again" : "Make highlights"}{clips.length > 0 && ` (${clockTime(seconds)})`}
+            <button className={`${reel && !outdated ? "pitch-button-secondary" : "pitch-button-primary"} w-full min-h-12 text-base`} disabled={!clips.length} onClick={() => void build("share")}>
+              <Film size={18} /> {reel ? "Make highlights again" : "Make highlights"}{clips.length > 0 && ` (${clockTime(shareSeconds(clips, { replays, extras }))})`}
             </button>
+            {!extras && clips.length > 0 && (
+              <p className="text-sm text-pitch-muted">
+                This recording&apos;s sound cannot be paused, so the video has no opening or closing card and no replays.
+              </p>
+            )}
+            {extras && hasGoal && (
+              <label className="flex items-center justify-center gap-3 min-h-11 text-sm cursor-pointer">
+                <input type="checkbox" className="size-5 accent-pitch-green" checked={replays} onChange={(e) => setReplays(e.target.checked)} />
+                Slow-motion replays of goals
+              </label>
+            )}
             {clips.length > 0 && originalBytes <= MAX_ORIGINAL_BYTES && (
               <button className="pitch-button-ghost w-full min-h-11" onClick={() => void build("original")}>
                 Original quality, no score on screen ({sizeLabel(Math.max(originalBytes, 1024 ** 2))})
@@ -328,7 +391,7 @@ export function ReelMaker() {
         {reel && (
           <div className="space-y-3" data-testid="reel-ready">
             <video src={reel.url} controls playsInline className="w-full rounded-xl bg-black" aria-label="Your highlights" />
-            {reel.made !== contents && <p className="text-sm text-amber-200">You changed the tags since this video was made. Make it again to update it.</p>}
+            {outdated && <p className="text-sm text-amber-200">This video is from before your last changes. Make it again to update it.</p>}
             {!reel.hasSound && <p className="text-xs text-pitch-muted">No sound: this recording has none that can be copied.</p>}
             <div className="grid grid-cols-2 gap-2">
               {canShare && (
@@ -340,6 +403,7 @@ export function ReelMaker() {
             </div>
           </div>
         )}
+        {(hasGoal || reel) && <Poster match={match} onError={setError} />}
         {picker("Choose another video", "pitch-button-ghost w-full")}
       </aside>
     </div>
