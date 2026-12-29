@@ -132,6 +132,17 @@ test('a penalty shoot-out keeps its clips but not its goals', () => {
   assert.deepEqual(kinds([m('goal', 900), m('goal', 980)], [seen(900, 'penalty'), seen(980, 'penalty')]), ['goal', 'goal']);
 });
 
+test('what was looked at before is not looked at again, and shots beyond the budget still count', () => {
+  const shots = [100, 200, 300, 400].map((t) => seen(t, 'shot'));
+  const looked = [{ t: 102, note: 'people shouted here' }];
+  const fresh = plain(W.candidates(shots, [], { most: 3, fill: 2 }, looked));
+  assert.equal(fresh.length, 2);
+  assert.ok(!fresh.some((c) => c.t === 100));
+  const rest = plain(W.unchecked(shots, [...looked, ...fresh]));
+  assert.equal(rest.length, 1);
+  assert.deepEqual([rest[0].what, rest[0].sure], ['shot', false]);
+});
+
 test('minutes count from the first kick-off, unless the match was already under way', () => {
   const start = (events, ball = []) => W.matchStart([{ events, ball }], 2400);
   assert.equal(start([seen(42.6, 'kick_off')]), 42);

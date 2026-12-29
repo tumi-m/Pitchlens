@@ -24,6 +24,8 @@ export type Watched = {
   seen: number;
   /** Stretches it never got to see, in seconds. */
   missed?: [number, number][];
+  /** Stretches where the file has no pictures to see: damaged, or only partly downloaded. */
+  unread?: [number, number][];
   /** Moments the AI could not look at closely. A possible goal among them is a question on the page meanwhile. */
   unlooked?: { t: number; goal: boolean }[];
   /** The AI's own moments as it put them on the page, to tell what a person has changed since. */
@@ -52,14 +54,15 @@ const evenly = <T>(list: T[], n: number) => (n >= list.length ? list : list.filt
 /**
  * Moments worth a second, closer look, in match order. Whatever may be a goal is always in, then shots
  * and saves up to `most`, then corners and unexplained noise while there are fewer than `fill`.
+ * What has been `looked` at before counts as picked, and only the rest is returned.
  */
-export function candidates(events: Seen[], loud: number[], { most, fill }: { most: number; fill: number }): Candidate[] {
+export function candidates(events: Seen[], loud: number[], { most, fill }: { most: number; fill: number }, looked: Candidate[] = []): Candidate[] {
   const of = (...kinds: Seen["kind"][]) =>
     events.filter((e) => kinds.includes(e.kind)).sort((a, b) => a.t - b.t).map((e): Candidate => ({ t: e.t, team: e.team, note: `${e.kind}: ${e.note}` }));
   // Much happens in the seconds after a corner, and it can fall between two pictures.
   const corners = events.filter((e) => e.kind === "corner").map((e): Candidate => ({ t: e.t + 4, note: `a corner was taken at about ${Math.round(e.t)} s; see what came of it` }));
   const noise = loud.map((t): Candidate => ({ t, note: "people shouted here" }));
-  const picked: Candidate[] = [];
+  const picked = [...looked];
   const add = (list: Candidate[], most: number) => {
     const fresh: Candidate[] = [];
     for (const c of list) if (![...picked, ...fresh].some((p) => near(p.t, c.t, 10))) fresh.push(c);
@@ -68,8 +71,13 @@ export function candidates(events: Seen[], loud: number[], { most, fill }: { mos
   add([...of("goal"), ...of("penalty")].map((c) => ({ ...c, goal: true })), Infinity);
   add([...of("save"), ...of("shot")], most);
   add([...corners, ...noise], Math.min(most, fill));
-  return picked.sort((a, b) => a.t - b.t);
+  return picked.slice(looked.length).sort((a, b) => a.t - b.t);
 }
+
+/** Shots and saves there was no budget to look at: they count as the first watch noted them. */
+export const unchecked = (events: Seen[], looks: Candidate[]): Verdict[] =>
+  events.flatMap((e): Verdict[] =>
+    (e.kind === "shot" || e.kind === "save") && !looks.some((l) => near(l.t, e.t, 10)) ? [{ what: e.kind, t: e.t, team: e.team, sure: false }] : []);
 
 /** After a goal play restarts from the centre, so two this close with no kick-off between them may be one. */
 const GOALS_APART = 25;

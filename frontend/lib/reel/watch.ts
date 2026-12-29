@@ -1,6 +1,6 @@
 import { DEFAULT_COLOURS, KIT_COLOURS, type Moment } from "./reel";
 import {
-  LOOK_BACK, candidates, matchStart, momentsFrom, once, outsideShootOut, searches, summarise,
+  LOOK_BACK, candidates, matchStart, momentsFrom, once, outsideShootOut, searches, summarise, unchecked,
   type Candidate, type Kits, type Seen, type Spell, type Stretch, type Verdict, type Watched,
 } from "./watched";
 
@@ -19,6 +19,10 @@ const CLOSE = 1120;
 /** The server takes 4.4 MB; a phone's pictures vary. */
 const BYTES_PER_CALL = 3.8 * 1024 * 1024;
 const AT_ONCE = 4;
+/** A phone's connection can die without a word. The server gives up earlier than this. */
+const PATIENCE = 300_000;
+/** This many pictures in a row that the file cannot give are a hole worth mentioning. */
+const HOLE = 4;
 /** Closer looks cost the most, but one left out is a shot missed: `most` is one every 25 seconds, more than matches have. */
 const looksFor = (duration: number) => ({
   most: Math.min(160, Math.max(24, Math.round(duration / 25))),
@@ -35,7 +39,11 @@ export class WatchError extends Error {
   }
 }
 
-type Picture = { t: number; jpeg: Blob };
+/** `at`: the time asked for; `t`: the time of the picture. */
+type Picture = { at: number; t: number; jpeg: Blob };
+/** What was said about a stretch, and the times the file had no picture for. */
+type Part = { said: Stretch[]; unread: number[] };
+type Looked = Said<Verdict> & { of: Candidate };
 type TeamKits = { football: boolean; a: { kit: string; colour: string }; b: { kit: string; colour: string } };
 type Said<T> = Omit<T, "team"> & { team: string };
 export type KitsSeen = { kits: Kits; colours: [string, string] };
@@ -54,7 +62,7 @@ export type Paid = {
   /** The person said the teams are the other way round. */
   flipped?: boolean;
 };
-const STORE = "pitchlens-watching";
+const STORE = "pitchlens-watched";
 /** The latest videos: many matches are filmed as two files. */
 const KEEP = 3;
 /** Also where the browser refuses to save. */
@@ -98,7 +106,13 @@ const online = async (signal: AbortSignal) => {
   for (let i = 0; i < 60 && navigator.onLine === false; i++) await wait(2000, signal);
 };
 
-async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], kits: Kits, hint: string, code: string, signal: AbortSignal): Promise<T> {
+const UNREADABLE = "This video could not be read. It may be damaged, or only partly downloaded.";
+const weight = (pictures: Picture[]) => pictures.reduce((sum, p) => sum + p.jpeg.size, 0);
+
+/** `over`: the AI takes no more questions, so a failed one is not repeated. */
+type Line = { code: string; signal: AbortSignal; over: () => boolean };
+async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], kits: Kits, hint: string, { code, signal, over }: Line): Promise<T> {
+  if (!pictures.length) throw new WatchError(UNREADABLE);
   for (let attempt = 0; ; attempt++) {
     const form = new FormData();
     form.set("times", JSON.stringify(pictures.map((p) => p.t)));
@@ -106,8 +120,13 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
     form.set("hint", hint.slice(0, 300));
     for (const p of pictures) form.append("picture", p.jpeg, "p.jpg");
     let failure = "";
+    const call = new AbortController();
+    const hangUp = () => call.abort();
+    const patience = setTimeout(hangUp, PATIENCE);
+    signal.addEventListener("abort", hangUp, { once: true });
     try {
-      const answer = await fetch(`/api/watch?step=${step}`, { method: "POST", body: form, headers: { "x-pitchlens-access": code }, signal });
+      signal.throwIfAborted();
+      const answer = await fetch(`/api/watch?step=${step}`, { method: "POST", body: form, headers: { "x-pitchlens-access": code }, signal: call.signal });
       const body = await answer.json().catch(() => null);
       if (answer.ok && body) return body as T;
       failure = typeof body?.detail === "string" ? body.detail : "The AI could not be reached.";
@@ -118,10 +137,14 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
     } catch (e) {
       if (signal.aborted || e instanceof WatchError) throw e;
       failure = "Connection lost. Check your signal and try again.";
+    } finally {
+      clearTimeout(patience);
+      signal.removeEventListener("abort", hangUp);
     }
-    if (attempt >= 3) throw new WatchError(failure);
+    if (attempt >= 3 || over()) throw new WatchError(failure);
     await wait(2000 * 3 ** attempt, signal);
     await online(signal);
+    if (over()) throw new WatchError(failure);
   }
 }
 
@@ -152,6 +175,9 @@ export async function watchMatch(
     paid.answers[question] = answer;
     keepPaid(paid);
   };
+  /** Why the AI will answer nothing more. What it has said so far still counts. */
+  let refused: WatchError | null = null;
+  const line: Line = { code, signal: stop.signal, over: () => !!refused };
   try {
     const video = await input.getPrimaryVideoTrack();
     if (!video || !(await video.canDecode())) throw new WatchError("This browser cannot open this video's format. Try Safari or Chrome.");
@@ -165,22 +191,26 @@ export async function watchMatch(
     async function cut(sink: typeof wide, times: number[], quality: number): Promise<Picture[]> {
       const pictures: Picture[] = [];
       let at = 0;
+      let failedAt = -1;
       while (at < times.length)
         try {
           for await (const frame of sink.canvasesAtTimestamps(times.slice(at))) {
             stop.signal.throwIfAborted();
-            at++;
-            if (!frame) continue;
+            const wanted = times[at++];
+            // Where the file has no more pictures, the last one before comes back again and again.
+            if (!frame || frame.timestamp < wanted - 2 * EVERY || frame.timestamp <= (pictures[pictures.length - 1]?.t ?? -1)) continue;
             const { canvas } = frame;
             const jpeg = canvas instanceof HTMLCanvasElement
               ? await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", quality))
               : await canvas.convertToBlob({ type: "image/jpeg", quality });
-            if (jpeg) pictures.push({ t: Math.max(0, frame.timestamp), jpeg });
+            if (jpeg) pictures.push({ at: wanted, t: Math.max(0, frame.timestamp), jpeg });
           }
           break;
         } catch {
           stop.signal.throwIfAborted();
-          at++; // a damaged spot in the file costs one picture, not the rest
+          // A phone may take the decoder away for a moment. A damaged spot in the file costs one picture, not the rest.
+          if (failedAt === at) at++;
+          failedAt = at;
         }
       return pictures;
     }
@@ -194,7 +224,7 @@ export async function watchMatch(
     if (!teams) {
       const spread = Array.from({ length: 8 }, (_, i) => duration * (0.12 + i * 0.1));
       const hint = picked.map((name, i) => (name ? `Team ${"AB"[i]} should be the team in ${name}.` : "")).join(" ").trim();
-      teams = await ask<TeamKits>("kits", await cut(close, spread, 0.75), ["", ""], hint, code, stop.signal);
+      teams = await ask<TeamKits>("kits", await cut(close, spread, 0.75), ["", ""], hint, line);
       if (!teams.football) throw new WatchError("The AI could not see a football match in this video.");
       remember("kits", teams);
     }
@@ -206,16 +236,16 @@ export async function watchMatch(
 
     // Cutting pictures and asking about them overlap; at most a few calls are out at once.
     const running = new Set<Promise<void>>();
-    /** Why the AI will answer nothing more. What it has said so far still counts. */
-    let refused: WatchError | null = null;
-    /** Questions it has no useful answer to. */
+    /** Questions it has no useful answer to, and those the file has no pictures for. */
     const hopeless = new Set<unknown>();
+    const blind = new Set<unknown>();
     const lost = (item: unknown, e: unknown) => {
       if (signal?.aborted || !(e instanceof WatchError)) return;
       if (e.code === "unusable") hopeless.add(item);
       else if (e.code !== "other") {
         refused ??= e;
-        stop.abort(e);
+        // Over the hourly limit, the questions already taken still get their answers.
+        if (e.code !== "full") stop.abort(e);
       }
     };
     const settle = async () => {
@@ -226,9 +256,9 @@ export async function watchMatch(
      * Cuts the pictures for each item and asks about them. Nothing that goes wrong with one ends the
      * watching: it is tried again after the others, because a phone's signal comes back.
      */
-    const askAll = async <T>(items: T[], done: (item: T) => boolean, how: { sink: typeof wide; times: (item: T) => number[]; ask: (item: T, pictures: Picture[]) => Promise<void> }) => {
+    const askAll = async <T>(items: T[], done: (item: T) => boolean, how: { times: (item: T) => number[]; cut: (times: number[]) => Promise<Picture[]>; ask: (item: T, pictures: Picture[]) => Promise<void> }) => {
       for (let round = 0; round < 3; round++) {
-        const left = items.filter((item) => !done(item) && !hopeless.has(item));
+        const left = items.filter((item) => !done(item) && !hopeless.has(item) && !blind.has(item));
         if (!left.length || refused) return;
         if (round) {
           progress(shown, "Trying the missing parts again");
@@ -237,8 +267,9 @@ export async function watchMatch(
         for (const item of left) {
           while (running.size >= AT_ONCE) await Promise.race(running);
           if (refused) break;
-          const pictures = await cut(how.sink, how.times(item), 0.72).catch((e) => lost(item, e));
+          const pictures = await how.cut(how.times(item)).catch((e) => lost(item, e));
           signal?.throwIfAborted();
+          if (pictures && !pictures.length) blind.add(item);
           if (!pictures?.length) continue;
           const p: Promise<void> = how.ask(item, pictures).catch((e) => lost(item, e)).finally(() => running.delete(p));
           running.add(p);
@@ -259,48 +290,66 @@ export async function watchMatch(
     const parts: number[][] = [];
     for (let i = 0; i < times.length; i += PER_CALL) parts.push(times.slice(i, i + PER_CALL));
     const nameFor = (part: number[]) => `stretch ${part[0].toFixed(1)}-${part[part.length - 1].toFixed(1)}`;
-    const answered = (part: number[]) => paid.answers[nameFor(part)] as Stretch[] | undefined;
+    const answered = (part: number[]) => paid.answers[nameFor(part)] as Part | undefined;
     const watching = () => progress(0.03 + (0.67 * parts.filter(answered).length) / parts.length, "Watching the match");
     watching();
     await askAll(parts, (part) => !!answered(part), {
-      sink: wide,
       times: (part) => part,
+      cut: (at) => cut(wide, at, 0.72),
       ask: async (part, pictures) => {
-        const heavy = pictures.reduce((sum, p) => sum + p.jpeg.size, 0) > BYTES_PER_CALL;
+        const heavy = weight(pictures) > BYTES_PER_CALL;
         const half = Math.ceil(pictures.length / 2);
         const said: Stretch[] = [];
         for (const some of heavy ? [pictures.slice(0, half), pictures.slice(half)] : [pictures]) {
           const [from, to] = [some[0].t, some[some.length - 1].t];
-          const { events, ball } = await ask<{ events: Said<Seen>[]; ball: Said<Spell>[] }>("stretch", some, kits, "", code, stop.signal);
+          const name = `half ${from.toFixed(1)}-${to.toFixed(1)}`;
+          const before = paid.answers[name] as Stretch | undefined;
+          if (before) {
+            said.push(before);
+            continue;
+          }
+          const { events, ball } = await ask<{ events: Said<Seen>[]; ball: Said<Spell>[] }>("stretch", some, kits, "", line);
           const inside = (t: number) => Math.min(to, Math.max(from, t));
           said.push({
             events: events.filter((e) => e.t >= from - 1 && e.t <= to + 1).map((e) => ({ ...e, t: inside(e.t), team: side(e.team) })),
             ball: ball.map((b) => ({ from: inside(b.from), to: inside(b.to), team: side(b.team) })),
           });
+          if (heavy) remember(name, said[said.length - 1]);
         }
-        remember(nameFor(part), said);
+        const got = new Set(pictures.map((p) => p.at));
+        const answer: Part = { said, unread: part.filter((t) => !got.has(t)) };
+        remember(nameFor(part), answer);
         watching();
       },
     });
-    const gaps = parts.filter((p) => !answered(p));
-    const seen = 1 - gaps.reduce((sum, p) => sum + p.length, 0) / times.length;
-    if (seen < 0.5)
+    const unasked = new Set(parts.filter((p) => !answered(p) && !blind.has(p)).flat());
+    const unreadable = new Set(parts.flatMap((p) => (blind.has(p) ? p : answered(p)?.unread ?? [])));
+    if (unreadable.size === times.length) throw new WatchError(UNREADABLE);
+    if (unasked.size > (times.length - unreadable.size) / 2)
       throw refused ?? new WatchError("The AI could not watch enough of the match. Check your signal and tap again: it carries on where it stopped.");
-    const missed: [number, number][] = [];
-    for (const part of gaps) {
-      const [from, to] = [part[0], Math.min(duration, part[part.length - 1] + EVERY)];
-      const last = missed[missed.length - 1];
-      if (last && from - last[1] < EVERY) last[1] = to;
-      else missed.push([from, to]);
-    }
+    let seen = times.length;
+    /** Where at least this many pictures in a row are missing, as parts of the match. */
+    const spans = (gone: Set<number>, least: number) => {
+      const found: [number, number][] = [];
+      for (let i = 0, end; i < times.length; i = end + 1) {
+        for (end = i; gone.has(times[end]); ) end++;
+        if (end - i < least) continue;
+        found.push([times[i], times[end] ?? duration]);
+        seen -= end - i;
+      }
+      return found;
+    };
+    const missed = spans(unasked, 1);
+    const unread = spans(unreadable, HOLE);
 
-    const stretches = parts.flatMap((p) => answered(p) ?? []);
+    const stretches = parts.flatMap((p) => answered(p)?.said ?? []);
     const events = once(stretches.flatMap((s) => s.events));
     const kickOffs = events.filter((e) => e.kind === "kick_off").map((e) => e.t);
-    const looks: Candidate[] = [];
     const about = (c: Candidate) => `look ${c.t.toFixed(1)} ${c.note}`;
     const around = (c: Candidate) => (c.spread ? SPREAD : LOOK).map((d) => c.t + d).filter((t) => t >= 0 && t < duration);
-    const said = (c: Candidate) => paid.answers[about(c)] as Said<Verdict> | undefined;
+    const said = (c: Candidate) => paid.answers[about(c)] as Looked | undefined;
+    // Every look already paid for counts, also if this time other moments would have been picked.
+    const looks = Object.entries(paid.answers).flatMap(([question, answer]) => (question.startsWith("look ") ? [(answer as Looked).of] : []));
     const verdicts = () =>
       looks.flatMap((c): Verdict[] => {
         const v = said(c);
@@ -310,27 +359,36 @@ export async function watchMatch(
         const t = v.what === "earlier_goal" ? times[0] : Math.min(times[times.length - 1], Math.max(times[0], v.t));
         return [{ what: v.what, sure: v.sure, t, team: side(v.team), off: c.spread ? 0 : Math.abs(t - c.t) }];
       });
-    // What a look finds can show that a goal was missed, and then that is looked for too.
-    let next = candidates(events, await loud.catch(() => []), looksFor(duration));
-    if (!next.length) next = searches([], kickOffs);
-    for (let pass = 0; pass < 4 && next.length; pass++) {
+    let next = candidates(events, await loud.catch(() => []), looksFor(duration), looks.filter((l) => !l.spread));
+    let from = 0.7;
+    for (let pass = 0; pass < 5 && (!pass || next.length); pass++) {
       looks.push(...next);
-      const looking = () => progress(0.7 + (0.3 * looks.filter(said).length) / looks.length, pass ? "Looking for goals that were missed" : "Looking again at the big moments");
+      const asked = next;
+      const to = pass ? (from + 1) / 2 : 0.9; // nobody knows yet how many more passes it takes
+      const looking = () => progress(from + (to - from) * (asked.filter(said).length / (asked.length || 1)), pass ? "Looking for goals that were missed" : "Looking again at the big moments");
       looking();
-      await askAll(next, (c) => !!said(c), {
-        sink: close,
+      await askAll(asked, (c) => !!said(c), {
         times: around,
+        // Grainy pictures weigh more than the server takes: then smaller ones have to do.
+        cut: async (at) => {
+          const sharp = await cut(close, at, 0.72);
+          return weight(sharp) > BYTES_PER_CALL ? cut(wide, at, 0.72) : sharp;
+        },
         ask: async (c, pictures) => {
-          remember(about(c), await ask<Said<Verdict>>("look", pictures, kits, `${Math.round(c.t)} s, ${c.note}`, code, stop.signal));
+          const answer: Looked = { ...(await ask<Said<Verdict>>("look", pictures, kits, `${Math.round(c.t)} s, ${c.note}`, line)), of: c };
+          remember(about(c), answer);
           looking();
         },
       });
+      from = to;
+      // What a look finds can show that a goal was missed, and then that is looked for too.
       next = searches(verdicts(), kickOffs).filter((c) => !looks.some((l) => l.spread && Math.abs(l.t - c.t) < 5));
     }
-    const unlooked = looks.filter((c) => !said(c)).map((c) => ({ t: c.t, goal: !!c.goal }));
+    const unlooked = looks.filter((c) => !said(c) && !blind.has(c)).map((c) => ({ t: c.t, goal: !!c.goal }));
+    const all = [...verdicts(), ...unchecked(events, looks)];
     return {
-      watched: { ...summarise(stretches, seen, missed), unlooked },
-      moments: outsideShootOut(momentsFrom(verdicts(), kickOffs, () => crypto.randomUUID()), events),
+      watched: { ...summarise(stretches, seen / times.length, missed), unread, unlooked },
+      moments: outsideShootOut(momentsFrom(all, kickOffs, () => crypto.randomUUID()), events),
       kits,
       colours,
       kickOff: matchStart(stretches, duration),

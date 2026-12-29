@@ -85,9 +85,11 @@ export function ReelMaker() {
   const ordered = useMemo(() => byTime(moments), [moments]);
   const clips = useMemo(() => clipsFor(moments, duration), [moments, duration]);
   const missed = watched?.missed ?? [];
+  const unread = watched?.unread ?? [];
   // A possible goal is settled once a person has answered it.
   const unlooked = (watched?.unlooked ?? []).filter((u) => !u.goal || moments.some((m) => m.kind === "found" && Math.abs(m.t - u.t) < 1)).length;
-  const partial = missed.length > 0 || unlooked > 0;
+  const more = missed.length > 0 || unlooked > 0;
+  const partial = more || unread.length > 0;
   const match = useMemo<ReelMatch>(() => ({ teams: names, colours, moments: ordered, kickOff, partial }), [names, colours, ordered, kickOff, partial]);
   const score = finalScore(moments);
   const originalBytes = file && duration ? (file.size / duration) * reelSeconds(clips) : 0;
@@ -252,7 +254,7 @@ export function ReelMaker() {
       setKickOff(kickOff || seen.kickOff);
     }
     // Highlights must not come out by themselves while part of the match was not seen.
-    const all = !found.watched.missed?.length && !found.watched.unlooked?.some((u) => !u.goal);
+    const all = !found.watched.missed?.length && !found.watched.unread?.length && !found.watched.unlooked?.some((u) => !u.goal);
     setMakeNext(all && merged.moments.length > 0);
     setStatus(
       !all ? "The AI has watched most of your match."
@@ -669,13 +671,19 @@ export function ReelMaker() {
             ) : unlooked > 0 && (
               <p>The AI still has to look closely at {unlooked === 1 ? "one moment" : `${unlooked} moments`}, so the numbers may change.</p>
             )}
-            {canWatch && askCode && (
+            {unread.length > 0 && (
+              <p>
+                The video cannot be read at <span className="font-semibold tabular-nums">{spans(unread)}</span>. If there was a goal, add it
+                yourself, or choose a complete copy of the file.
+              </p>
+            )}
+            {canWatch && askCode && (!watched || more) && (
               <label className="block text-sm">
                 Access code from the Pitchlens owner
                 <input type="password" autoComplete="off" className="pitch-input w-full mt-2" value={code} onChange={(e) => setCode(e.target.value)} />
               </label>
             )}
-            {canWatch && (
+            {canWatch && (!watched || more) && (
               <button className="pitch-button-primary w-full py-4 text-base" disabled={!duration}>
                 {watched ? "Watch the rest" : "Watch the match for me"}
               </button>
@@ -683,9 +691,9 @@ export function ReelMaker() {
             {watched ? (
               <button
                 type="button"
-                className={`${canWatch ? "pitch-button-ghost" : "pitch-button-primary"} w-full min-h-11`}
+                className={`${canWatch && more ? "pitch-button-ghost" : "pitch-button-primary"} w-full min-h-11`}
                 onClick={() => {
-                  setWatched({ ...watched, missed: [], unlooked: [] });
+                  setWatched({ ...watched, missed: [], unread: [], unlooked: [] });
                   setMakeNext(moments.length > 0);
                 }}
               >

@@ -227,7 +227,7 @@ function goodWatched(saved: unknown): Watched | undefined {
   const pair = (p: unknown) => Array.isArray(p) && p.length === 2 && p.every((n) => Number.isFinite(n) && n >= 0);
   const list = <T>(x: T[] | undefined) => (Array.isArray(x) ? x.filter(Boolean) : []);
   return w && pair(w.ball) && pair(w.corners) && pair(w.freeKicks) && Number.isFinite(w.seen)
-    ? { ...w, missed: list(w.missed), unlooked: list(w.unlooked), told: list(w.told) }
+    ? { ...w, missed: list(w.missed), unread: list(w.unread), unlooked: list(w.unlooked), told: list(w.told) }
     : undefined;
 }
 

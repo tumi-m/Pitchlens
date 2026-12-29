@@ -1,10 +1,11 @@
 import { test, expect, type Page } from "@playwright/test";
+import fs from "node:fs";
 import path from "node:path";
 
 const VIDEO = path.join(__dirname, "fixtures/reel.mp4");
 /** 400 seconds of nothing: long enough for more than one stretch. */
 const LONG = path.join(__dirname, "fixtures/long.mp4");
-type Answers = { stretch?: unknown; look?: (hint: string) => unknown; fail?: (step: string, n: number, from: number) => { status: number; code: string } | null };
+type Answers = { stretch?: unknown | ((from: number) => unknown); look?: (hint: string) => unknown; fail?: (step: string, n: number, from: number) => { status: number; code: string } | null };
 
 /** The site's AI route, answered here. Returns what was asked, in order. */
 async function ai(page: Page, answers: Answers = {}) {
@@ -21,15 +22,15 @@ async function ai(page: Page, answers: Answers = {}) {
     const hint = /name="hint"\r\n\r\n([^\r]*)/.exec(body)?.[1] ?? "";
     if (step === "kits") return route.fulfill({ json: { football: true, a: { kit: "yellow shirts", colour: "Yellow" }, b: { kit: "black shirts", colour: "Black" } } });
     if (step === "stretch")
-      return route.fulfill({ json: answers.stretch ?? {
+      return route.fulfill({ json: (typeof answers.stretch === "function" ? await answers.stretch(from) : answers.stretch) ?? {
         events: [{ t: 20, kind: "goal", team: "B", note: "ball in the net" }, { t: 5, kind: "corner", team: "A", note: "taken from the flag" }],
         ball: [{ from: 0, to: 24, team: "A" }, { from: 24, to: 500, team: "B" }],
       } });
-    return route.fulfill({ json: answers.look?.(hint) ?? { what: "goal", t: 20, team: "B", sure: true } });
+    return route.fulfill({ json: (await answers.look?.(hint)) ?? { what: "goal", t: 20, team: "B", sure: true } });
   });
   return asked;
 }
-async function start(page: Page, before?: () => Promise<void>, video = VIDEO) {
+async function start(page: Page, before?: () => Promise<void>, video: string | { name: string; mimeType: string; buffer: Buffer } = VIDEO) {
   await page.goto("/reel");
   await expect(page.getByText(/AI watches the match/)).toBeVisible();
   await page.getByLabel("Match video").setInputFiles(video);
@@ -284,12 +285,108 @@ test("a moment without a team counts once its team is tapped, not before", async
 });
 
 test("a goal nobody noticed is found through the kick-off after it", async ({ page }) => {
+  let meanwhile = "";
   await ai(page, {
     stretch: { events: [{ t: 2, kind: "kick_off", team: "A", note: "" }, { t: 300, kind: "kick_off", team: "A", note: "" }], ball: [] },
-    look: (hint) => (hint.includes("a kick-off was seen at 300 s") ? { what: "goal", t: 262, team: "B", sure: true } : { what: "nothing", t: 0, team: "A", sure: true }),
+    look: async (hint) => {
+      if (!hint.includes("a kick-off was seen at 300 s")) return { what: "nothing", t: 0, team: "A", sure: true };
+      meanwhile = (await page.getByText(/Looking for goals that were missed/).locator("..").first().textContent()) ?? "";
+      return { what: "goal", t: 262, team: "B", sure: true };
+    },
   });
   await start(page, undefined, LONG);
   await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
   await expect(page.getByRole("button", { name: /^Goal 4:22/ })).toBeVisible();
+  expect(meanwhile).toMatch(/\d/);
+  expect(meanwhile).not.toContain("100");
+});
+
+const NOTHING = { events: [], ball: [] };
+
+test("a goal found before stays when the rest of the match brings more to look at", async ({ page }) => {
+  test.setTimeout(90_000);
+  let broken = true;
+  const every = (kind: string, times: number[]) => times.map((t, i) => ({ t, kind, team: "AB"[i % 2], note: "" }));
+  await ai(page, {
+    stretch: (from: number) => ({
+      events: from < 100 ? every("corner", [15, 32, 49, 66, 83, 100, 117, 134, 151, 168]) : from < 300 ? every("shot", [185, 200, 215, 230, 245, 260, 275, 290]) : [],
+      ball: [],
+    }),
+    look: (hint) => (hint.includes("about 117 s") ? { what: "goal", t: 121, team: "A", sure: true } : { what: "nothing", t: 0, team: "A", sure: true }),
+    fail: (step, _n, from) => (broken && step === "stretch" && from > 100 && from < 300 ? { status: 422, code: "" } : null),
+  });
+  await start(page, undefined, LONG);
+  await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"], { timeout: 60_000 });
+  broken = false;
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
+});
+
+test("a file that ends early is not called watched, and no picture is paid for twice", async ({ page }) => {
+  const whole = fs.readFileSync(LONG);
+  const asked = await ai(page, { stretch: NOTHING });
+  await start(page, undefined, { name: "half.mp4", mimeType: "video/mp4", buffer: whole.subarray(0, Math.round(whole.length * 0.6)) });
+  await expect(page.getByText(/The video cannot be read at \d:\d\d–6:40/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/saw no goals/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Watch the rest" })).toHaveCount(0);
+  const stretches = asked.filter((a) => a.step === "stretch");
+  expect(stretches.length).toBeLessThan(3);
+  expect(stretches.reduce((sum, a) => sum + a.pictures, 0)).toBeLessThan(90);
+  await page.getByRole("button", { name: "The score is right as it is" }).click();
+  await expect(page.getByText(/cannot be read/)).toHaveCount(0);
+});
+
+test("a connection that dies without a word is given up and tried again", async ({ page }) => {
+  await page.clock.install();
+  let silent = true;
+  const asked = await ai(page, { look: () => ({ what: "goal", t: 20, team: "B", sure: true }), stretch: () => (silent ? new Promise(() => {}) : undefined) });
+  await start(page);
+  await expect.poll(() => asked.filter((a) => a.step === "stretch").length).toBe(1);
+  silent = false;
+  await page.clock.fastForward(299_000);
+  expect(asked.filter((a) => a.step === "stretch")).toHaveLength(1);
+  await page.clock.fastForward(5_000);
+  await page.clock.fastForward(5_000);
+  await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"], { timeout: 30_000 });
+});
+
+test("the hourly limit lets the questions already taken finish", async ({ page }) => {
+  let full = true;
+  const asked = await ai(page, {
+    stretch: async () => {
+      await new Promise((done) => setTimeout(done, 1500));
+      return NOTHING;
+    },
+    fail: (step, _n, from) => (full && step === "stretch" && from > 100 && from < 300 ? { status: 429, code: "full" } : null),
+  });
+  await start(page, undefined, LONG);
+  await expect(page.getByText(/The AI has not seen 3:00–6/)).toBeVisible({ timeout: 30_000 });
+  full = false;
+  const before = asked.length;
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByText(/saw no goals/)).toBeVisible({ timeout: 30_000 });
+  expect(asked.slice(before).filter((a) => a.step === "stretch").every((a) => a.from >= 170)).toBe(true);
+});
+
+test("heavy pictures go in two halves, and a half already answered is not asked again", async ({ page }) => {
+  // As from a grainy camera: every picture weighs 80 KB.
+  await page.addInitScript(() => {
+    const heavier = (b: Blob | null) => b && new Blob([b, new Uint8Array(80_000)], { type: "image/jpeg" });
+    const cut = OffscreenCanvas.prototype.convertToBlob;
+    OffscreenCanvas.prototype.convertToBlob = async function (o) { return heavier(await cut.call(this, o))!; };
+    const toBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (done, ...rest) { toBlob.call(this, (b) => done(heavier(b)), ...rest); };
+  });
+  let broken = true;
+  const asked = await ai(page, { stretch: NOTHING, fail: (step, _n, from) => (broken && step === "stretch" && from > 60 && from < 170 ? { status: 422, code: "" } : null) });
+  await start(page, undefined, LONG);
+  await expect(page.getByText(/The AI has not seen 0:00–3:00 yet/)).toBeVisible({ timeout: 60_000 });
+  broken = false;
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByText(/saw no goals/)).toBeVisible({ timeout: 30_000 });
+  const halves = asked.filter((a) => a.step === "stretch");
+  expect(halves.every((a) => a.pictures <= 30)).toBe(true);
+  expect(halves.filter((a) => a.from < 60)).toHaveLength(1);
 });
