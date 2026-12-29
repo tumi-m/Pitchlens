@@ -73,8 +73,8 @@ export default function PrivacyPage() {
             </li>
             <li>
               The billing ledger keeps a one-way hash of your email address and of that browser key, with each
-              order&apos;s reference, amount and credits. It stays when you delete a match. Payments run in test mode
-              only.
+              order&apos;s reference, amount and credits. It stays when you delete a match. Paystack keeps
+              its own record of the payment.
             </li>
           </ul>
         </section>

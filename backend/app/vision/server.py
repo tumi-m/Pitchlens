@@ -462,6 +462,14 @@ async def full_match_unavailable(request: Request, exc: FullMatchUnavailable):
     )
 
 
+@app.exception_handler(billing.CreditRequired)
+async def credit_required(request: Request, exc: billing.CreditRequired):
+    return JSONResponse(
+        status_code=402,
+        content={"detail": "A full-match report needs a match credit.", "code": "credit-required"},
+    )
+
+
 def folder(job_id):
     if not re.fullmatch(r"[a-f0-9]{32}", job_id):
         raise HTTPException(404, "Job not found")
@@ -733,6 +741,12 @@ def work(directory, status, event):
                 active = None
             cancellations.pop(job_id, None)
         outcome = status.get("status")
+        if outcome in ("failed", "cancelled"):
+            # No report, no charge. An interrupted match keeps its credit: Retry uses it.
+            try:
+                billing.return_credit(ROOT, job_id)
+            except Exception:
+                logging.exception("Could not return the credit of job %s", job_id)
         ops_log.info(
             "job=%s event=%s engine=%s seconds=%d reason=%s",
             job_id,
@@ -1124,6 +1138,8 @@ def health():
         "savedVideoReruns": True,
         # Whether the website may start ball-model training (otherwise an operator action).
         "siteTraining": _site_training(),
+        # Full matches need a prepaid match credit; tests stay free.
+        "creditsRequired": billing.credits_required(),
     }
 
 
@@ -1226,6 +1242,8 @@ def begin(directory, status, size):
         # Cancelled or released while the probe ran: never queue work for it.
         if active != job_id or job_id not in upload_activity:
             raise HTTPException(409, "This upload was cancelled. Start again.")
+        if not status.get("maxSeconds"):
+            billing.take_credit(ROOT, status.get("owner"), job_id)
         # countedAt: the start this run used, given back if the GPU refuses it.
         status.update(video=metadata, fileSize=size, status="processing", countedAt=record_start())
         status.pop("receivedBytes", None)
@@ -1294,6 +1312,7 @@ async def create(request: Request):
         raise HTTPException(400, "A resumable upload needs a valid request ID, owner and video size")
     if diagnostic == "false":
         check_full_match()
+        billing.check_credit(ROOT, owner)
     title = request.query_params.get("title", "Football match")[:200]
     digest = hashlib.sha256(json.dumps(
         [expected, title, profile, sample_fps, diagnostic, start_seconds, ball_search]
@@ -1437,6 +1456,10 @@ def fetch_and_work(directory, status, event, url):
         # Counted like begin(): only once there is a decodable video to analyse
         # (a blocked download costs no GPU). The worker stayed reserved for the
         # whole download, so no other start can have used the allowance meanwhile.
+        try:
+            billing.take_credit(ROOT, status.get("owner"), status["id"])
+        except billing.CreditRequired as exc:
+            raise ValueError("This match needed a credit. Buy one and send the link again.") from exc
         with lock:
             status["countedAt"] = record_start()
         handed_over = True
@@ -1490,6 +1513,7 @@ async def create_from_url(request: Request):
     if owner is not None and not OWNER.fullmatch(owner):
         raise HTTPException(400, "Invalid owner")
     check_full_match()  # a link is always analysed in full
+    billing.check_credit(ROOT, owner)
     await asyncio.to_thread(delete_expired)
     # The size is unknown until YouTube answers: the download steps down in
     # resolution to fit the space there is, so only refuse when nearly full.
@@ -1594,6 +1618,9 @@ async def start(job_id: str):
     except ValueError as exc:
         release(job_id, directory, status, "Upload failed or video could not be decoded")
         raise HTTPException(400, str(exc)) from exc
+    except billing.CreditRequired:
+        release(job_id, directory, status, "This match needed a credit. Buy one and upload it again.")
+        raise
 
 
 @app.get("/jobs/{job_id}")
@@ -3010,6 +3037,9 @@ def delete_job(job_id: str):
         with calibrating_lock, lock:
             if job_id == active or job_id in calibrating:
                 raise HTTPException(409, "Cancel processing and wait for it to stop before deleting")
+            # An unfinished paid match being deleted gives its credit back.
+            if (_read_json(directory / "status.json", {}) or {}).get("status") not in (None, "completed"):
+                billing.return_credit(ROOT, job_id)
             # A concurrent delete may have removed it during the wait.
             shutil.rmtree(directory, ignore_errors=True)
             # Its tiles and test frames in a training run in progress (named by
@@ -3050,11 +3080,14 @@ def retry_job(job_id: str):
         # not crash-loop it at our expense.
         free = not_an_attempt(status)
         if status.get("attempts", 1) >= 3 and not free:
+            billing.return_credit(ROOT, job_id)  # a match the worker died on three times
             raise HTTPException(409, "This video has stopped three times. Upload it again, or test a shorter section first.")
         check_daily_budget()
         if _gpu_only(status):
             check_gpu_budget()  # a section or a local worker may still run on the CPU
         check_models(status.get("profile", "general"), status.get("ballSearch", "exhaustive"))
+        if not status.get("maxSeconds"):
+            billing.take_credit(ROOT, status.get("owner"), job_id)
         event = threading.Event()
         for key in ("interruptedBy", "refusedBy", "error"):
             status.pop(key, None)
@@ -3180,6 +3213,8 @@ def rerun_job(job_id: str, request: Request):
             except OSError:
                 check_space(status["fileSize"])
                 shutil.copyfile(source / "video", directory / "video")
+            if mode == "full":
+                billing.take_credit(ROOT, status.get("owner"), new_id)
             status["countedAt"] = record_start()
             _mark_deployment(status)
             write_status(directory, status)
@@ -3193,5 +3228,6 @@ def rerun_job(job_id: str, request: Request):
             cancellations.pop(new_id, None)
             shutil.rmtree(directory, ignore_errors=True)
             refund_start(status.get("countedAt"))
+            billing.return_credit(ROOT, new_id)
             raise
         return public(status)

@@ -1,4 +1,5 @@
 "use client";
+import { CreditNote } from "./CreditNote";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -817,6 +818,7 @@ export function VisionUpload({ onManual }: { onManual: () => void }) {
               </span>
             </label>
           )}
+          {health?.creditsRequired && available && !shortTest && <CreditNote />}
           <p className="text-sm text-pitch-muted">
             {health?.gpu
               ? "Analysis runs on a GPU (the first run of the day can take a few extra minutes to start). "

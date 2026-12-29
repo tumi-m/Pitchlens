@@ -209,6 +209,8 @@ export type VisionHealth = {
   gpu?: boolean;
   /** false: this worker runs only 20-second tests (absent on older workers: full matches allowed). */
   fullMatch?: boolean;
+  /** Full matches need a prepaid match credit (the 20-second test does not). */
+  creditsRequired?: boolean;
   /** false when this deployment has no VISION_SERVICE_URL/TOKEN at all. */
   configured?: boolean;
   /** The site may start ball-model training (an access code is set and the worker allows it). */
@@ -251,6 +253,8 @@ export function visionErrorMessage(e: unknown, fallback: string): string {
       return `Analysis is paused until ${day}${time} (this server's daily limit).`;
     }
   }
+  if (e instanceof VisionError && e.code === "credit-required")
+    return "A full-match report needs a match credit. Buy one on the Match credits page (/billing).";
   return e instanceof Error ? e.message : fallback;
 }
 

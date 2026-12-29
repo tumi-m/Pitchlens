@@ -2614,12 +2614,15 @@ test("your matches counts the analyses, and delete is its own 44 px button clear
   await expect(page.getByText("7 analyses · 0 manual reviews · This device")).toBeVisible();
   const buttons = page.getByRole("button", { name: "Delete analysis and footage" });
   await expect(buttons).toHaveCount(7);
-  for (let i = 0; i < 7; i++) {
-    const b = await box(buttons.nth(i));
-    const link = await box(page.locator(`a[href="/vision/${jobs[i].id}"]`));
-    expect(b.height).toBeGreaterThanOrEqual(44);
-    expect(b.y - (link.y + link.height)).toBeGreaterThanOrEqual(12);
-  }
+  // The cards slide in: measure once both boxes have stopped moving.
+  await expect(async () => {
+    for (let i = 0; i < 7; i++) {
+      const b = await box(buttons.nth(i));
+      const link = await box(page.locator(`a[href="/vision/${jobs[i].id}"]`));
+      expect(b.height).toBeGreaterThanOrEqual(44);
+      expect(b.y - (link.y + link.height)).toBeGreaterThanOrEqual(12);
+    }
+  }).toPass({ timeout: 10_000 });
 });
 
 // ── The report draws from the analysis, before the result (detections) arrives ──
