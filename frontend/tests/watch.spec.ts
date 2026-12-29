@@ -5,7 +5,7 @@ import path from "node:path";
 const VIDEO = path.join(__dirname, "fixtures/reel.mp4");
 /** 400 seconds of nothing: long enough for more than one stretch. */
 const LONG = path.join(__dirname, "fixtures/long.mp4");
-type Answers = { stretch?: unknown | ((from: number) => unknown); look?: (hint: string) => unknown; fail?: (step: string, n: number, from: number) => { status: number; code: string } | null };
+type Answers = { stretch?: unknown | ((from: number) => unknown); look?: (hint: string) => unknown; fail?: (step: string, n: number, from: number) => { status: number; code: string; detail?: string; wait?: number } | null };
 
 /** The site's AI route, answered here. Returns what was asked, in order. */
 async function ai(page: Page, answers: Answers = {}) {
@@ -18,7 +18,7 @@ async function ai(page: Page, answers: Answers = {}) {
     const from = Number(/name="times"\r\n\r\n\[([\d.]+)/.exec(body)?.[1]);
     asked.push({ step, from, code: await request.headerValue("x-pitchlens-access"), pictures: body.split('name="picture"').length - 1 });
     const failure = answers.fail?.(step, asked.filter((a) => a.step === step).length, from);
-    if (failure) return route.fulfill({ status: failure.status, json: { detail: "The AI is busy.", code: failure.code } });
+    if (failure) return route.fulfill({ status: failure.status, json: { detail: failure.detail ?? "The AI is busy.", code: failure.code, wait: failure.wait } });
     const hint = /name="hint"\r\n\r\n([^\r]*)/.exec(body)?.[1] ?? "";
     if (step === "kits") return route.fulfill({ json: { football: true, a: { kit: "yellow shirts", colour: "Yellow" }, b: { kit: "black shirts", colour: "Black" } } });
     if (step === "stretch")
@@ -389,4 +389,59 @@ test("heavy pictures go in two halves, and a half already answered is not asked 
   const halves = asked.filter((a) => a.step === "stretch");
   expect(halves.every((a) => a.pictures <= 30)).toBe(true);
   expect(halves.filter((a) => a.from < 60)).toHaveLength(1);
+});
+
+test("a busy AI is waited for as long as it asks, and nothing is lost", async ({ page }) => {
+  await page.clock.install();
+  let busy = true;
+  const asked = await ai(page, { fail: (step) => (busy && step === "stretch" ? { status: 429, code: "retry", wait: 40 } : null) });
+  await start(page);
+  const stretches = () => asked.filter((a) => a.step === "stretch").length;
+  // Far more often than a broken connection is tried.
+  for (let n = 1; n <= 6; n++) {
+    await expect.poll(stretches).toBe(n);
+    await expect(page.getByText(/The AI is busy, waiting for its turn/)).toBeVisible();
+    if (n === 1) {
+      await page.clock.fastForward(38_000);
+      expect(stretches()).toBe(1);
+    }
+    if (n === 6) busy = false;
+    await page.clock.fastForward(61_000);
+  }
+  await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"], { timeout: 30_000 });
+});
+
+test("what is wrong with the AI account is said, for the owner to put right", async ({ page }) => {
+  let credit = false;
+  await ai(page, { fail: () => (credit ? null : { status: 503, code: "off", detail: "This site's AI account has no credit left." }) });
+  await start(page);
+  await expect(page.getByRole("alert").filter({ hasText: "no credit left" })).toBeVisible();
+  // Once it is, the same page goes on.
+  credit = true;
+  await page.getByRole("button", { name: "Watch the match for me" }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+});
+
+test("a site without the AI says which setting its owner has to add", async ({ page }) => {
+  await page.route("**/api/watch", (r) => r.fulfill({ json: { available: false, needs: "ANTHROPIC_API_KEY" } }));
+  await page.goto("/reel");
+  await expect(page.getByText(/For the owner: set ANTHROPIC_API_KEY in Vercel/)).toBeVisible();
+});
+
+test("an AI that stays busy is not waited for all night, and what it has seen is shown", async ({ page }) => {
+  await page.clock.install();
+  let busy = true;
+  const asked = await ai(page, { stretch: SHOTS, fail: (step) => (busy && step === "look" ? { status: 429, code: "retry", wait: 60 } : null) });
+  await start(page);
+  const ended = page.getByRole("alert").filter({ hasText: "busy for a long time" });
+  for (let minute = 0; minute < 20 && !(await ended.isVisible()); minute++) {
+    await page.waitForTimeout(150);
+    await page.clock.fastForward(76_000);
+  }
+  await expect(ended).toBeVisible();
+  await expect(page.getByText(/still has to look closely at 2 moments/)).toBeVisible();
+  expect(asked.filter((a) => a.step === "look").length).toBeLessThan(35);
+  busy = false;
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByText(/still has to look closely/)).toHaveCount(0, { timeout: 30_000 });
 });

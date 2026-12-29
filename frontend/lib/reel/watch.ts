@@ -19,6 +19,8 @@ const CLOSE = 1120;
 /** The server takes 4.4 MB; a phone's pictures vary. */
 const BYTES_PER_CALL = 3.8 * 1024 * 1024;
 const AT_ONCE = 4;
+/** A busy AI is waited for, but not for longer than this without a single answer. */
+const BUSY_FOR = 12 * 60_000;
 /** A phone's connection can die without a word. The server gives up earlier than this. */
 const PATIENCE = 300_000;
 /** This many pictures in a row that the file cannot give are a hole worth mentioning. */
@@ -109,11 +111,13 @@ const online = async (signal: AbortSignal) => {
 const UNREADABLE = "This video could not be read. It may be damaged, or only partly downloaded.";
 const weight = (pictures: Picture[]) => pictures.reduce((sum, p) => sum + p.jpeg.size, 0);
 
-/** `over`: the AI takes no more questions, so a failed one is not repeated. */
-type Line = { code: string; signal: AbortSignal; over: () => boolean };
-async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], kits: Kits, hint: string, { code, signal, over }: Line): Promise<T> {
+/** `over`: the AI takes no more questions, so a failed one is not repeated. `busy`: it asks for a pause; throws when that has gone on too long. */
+type Line = { code: string; signal: AbortSignal; over: () => boolean; busy: () => void };
+async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], kits: Kits, hint: string, { code, signal, over, busy }: Line): Promise<T> {
   if (!pictures.length) throw new WatchError(UNREADABLE);
+  let turns = 0;
   for (let attempt = 0; ; attempt++) {
+    let pause = 2000 * 3 ** attempt;
     const form = new FormData();
     form.set("times", JSON.stringify(pictures.map((p) => p.t)));
     form.set("kits", JSON.stringify(kits));
@@ -134,6 +138,13 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
       // The AI answered, but not with anything useful. That costs money each time: once more, then never again.
       if (body?.code === "unusable" && (attempt || answer.status < 500)) throw new WatchError(failure, "unusable");
       if (answer.status < 500 && answer.status !== 429) throw new WatchError(failure);
+      // Busy is not broken. A new AI account may only take so much a minute: wait as long as it says.
+      if (answer.status === 429) {
+        busy();
+        turns++;
+        attempt--;
+        pause = 1000 * Math.min(60, Math.max(Number(body?.wait) || 0, 2 ** turns)) * (1 + Math.random() / 4);
+      }
     } catch (e) {
       if (signal.aborted || e instanceof WatchError) throw e;
       failure = "Connection lost. Check your signal and try again.";
@@ -142,7 +153,7 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
       signal.removeEventListener("abort", hangUp);
     }
     if (attempt >= 3 || over()) throw new WatchError(failure);
-    await wait(2000 * 3 ** attempt, signal);
+    await wait(pause, signal);
     await online(signal);
     if (over()) throw new WatchError(failure);
   }
@@ -172,12 +183,28 @@ export async function watchMatch(
   signal?.addEventListener("abort", cancel, { once: true });
   if (signal?.aborted) cancel();
   const remember = (question: string, answer: unknown) => {
+    busySince = null;
     paid.answers[question] = answer;
     keepPaid(paid);
   };
   /** Why the AI will answer nothing more. What it has said so far still counts. */
   let refused: WatchError | null = null;
-  const line: Line = { code, signal: stop.signal, over: () => !!refused };
+  /** Fewer questions at a time while the AI is busy, and slowly more again. */
+  let atOnce = AT_ONCE;
+  let busySince: number | null = null;
+  let shown = 0;
+  const progress = (fraction: number, doing: string) => onProgress?.((shown = Math.max(shown, fraction)), doing);
+  const line: Line = {
+    code,
+    signal: stop.signal,
+    over: () => !!refused,
+    busy: () => {
+      busySince ??= Date.now();
+      if (Date.now() - busySince > BUSY_FOR) throw new WatchError("The AI has been busy for a long time. Try again later: it carries on where it stopped.", "full");
+      atOnce = Math.max(1, atOnce - 1);
+      progress(shown, "The AI is busy, waiting for its turn");
+    },
+  };
   try {
     const video = await input.getPrimaryVideoTrack();
     if (!video || !(await video.canDecode())) throw new WatchError("This browser cannot open this video's format. Try Safari or Chrome.");
@@ -215,8 +242,6 @@ export async function watchMatch(
       return pictures;
     }
 
-    let shown = 0;
-    const progress = (fraction: number, doing: string) => onProgress?.((shown = Math.max(shown, fraction)), doing);
     progress(0, "Learning the two kits");
     // A colour someone picked says which team is which. The other one may still be the page's own guess.
     const picked = paid.colours.map((c, i) => (c === DEFAULT_COLOURS[i] ? undefined : KIT_COLOURS.find((k) => k.hex === c)?.name));
@@ -265,13 +290,13 @@ export async function watchMatch(
           await wait(5000 * round, stop.signal).then(() => online(stop.signal)).catch(() => signal?.throwIfAborted());
         }
         for (const item of left) {
-          while (running.size >= AT_ONCE) await Promise.race(running);
+          while (running.size >= Math.floor(atOnce)) await Promise.race(running);
           if (refused) break;
           const pictures = await how.cut(how.times(item)).catch((e) => lost(item, e));
           signal?.throwIfAborted();
           if (pictures && !pictures.length) blind.add(item);
           if (!pictures?.length) continue;
-          const p: Promise<void> = how.ask(item, pictures).catch((e) => lost(item, e)).finally(() => running.delete(p));
+          const p: Promise<void> = how.ask(item, pictures).then(() => { atOnce = Math.min(AT_ONCE, atOnce + 0.25); }).catch((e) => lost(item, e)).finally(() => running.delete(p));
           running.add(p);
         }
         await settle();

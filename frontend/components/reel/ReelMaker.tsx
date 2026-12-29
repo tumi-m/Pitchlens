@@ -42,6 +42,8 @@ export function ReelMaker() {
   const loud = useRef<Promise<number[]>>(Promise.resolve([]));
   const watching = useRef<AbortController | null>(null);
   const [canWatch, setCanWatch] = useState<boolean | null>(null);
+  /** The setting the site's owner still has to add before the AI can watch. */
+  const [needs, setNeeds] = useState<string | null>(null);
   const [watch, setWatch] = useState<{ done: number; doing: string } | null>(null);
   const [watched, setWatched] = useState<Watched | undefined>();
   const [code, setCode] = useState("");
@@ -112,11 +114,12 @@ export function ReelMaker() {
     let tries = 0;
     const check = async () => {
       clearTimeout(timer);
-      const said = await fetch("/api/watch").then((r) => (r.ok ? r.json() : null)).then((d) => d?.available, () => null);
+      const said = await fetch("/api/watch").then((r) => (r.ok ? r.json() : null)).catch(() => null);
       if (!here) return;
-      if (typeof said === "boolean") {
+      if (typeof said?.available === "boolean") {
         window.removeEventListener("online", check);
-        setCanWatch(said);
+        setCanWatch(said.available);
+        setNeeds(said.available ? null : said.needs ?? null);
         return;
       }
       // A weak signal is not a "no". The free way starts meanwhile, and the question is asked again.
@@ -300,8 +303,6 @@ export function ReelMaker() {
     } catch (e) {
       if (controller.signal.aborted) return;
       setWhose(null);
-      // Nothing to show for it: the free way takes over.
-      if (e instanceof WatchError && e.code === "off" && !watched) setCanWatch(false);
       refusedBy(e);
     } finally {
       if (watching.current === controller) {
@@ -515,6 +516,12 @@ export function ReelMaker() {
             ? "Any length. The video stays on this device; the AI gets small pictures from it, and only when you ask."
             : "Free, any length. The video stays on this device: nothing is uploaded, so it uses no data."}
         </p>
+        {needs && (
+          <p className="text-sm text-pitch-muted border-t border-white/10 pt-6">
+            AI can do all of this by itself, but it is switched off on this site. For the owner: set{" "}
+            <code className="text-white break-all">{needs}</code> in Vercel, then redeploy.
+          </p>
+        )}
       </div>
     );
 
