@@ -143,7 +143,7 @@ export async function POST(request: NextRequest) {
 
   try {
     // The browser asks again where that makes sense. Doing it here would keep it from hearing why.
-    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY!.trim(), timeout: 270_000, maxRetries: 0 });
+    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY!.trim(), timeout: 240_000, maxRetries: 0 });
     const answer = await client.beta.messages.parse(
       {
         model: MODEL,
