@@ -10,8 +10,8 @@ export type Moment = {
   t: number;
   player: string;
 };
-/** `colours` are the two kits, as #rrggbb. */
-export type ReelMatch = { teams: [string, string]; colours: [string, string]; moments: Moment[] };
+/** `colours` are the two kits, as #rrggbb. `kickOff`: seconds into the video when play starts (left out: 0). */
+export type ReelMatch = { teams: [string, string]; colours: [string, string]; moments: Moment[]; kickOff?: number };
 /** Colours may be left out: the defaults stand in. */
 export type ReelInput = Omit<ReelMatch, "colours"> & Partial<Pick<ReelMatch, "colours">>;
 
@@ -114,16 +114,16 @@ export function goalPop(since: number) {
   return 1 - back * back * (3 - 2 * back);
 }
 
-/** The match minute as people say it: the first minute is 1′. */
-export const minuteOf = (t: number) => `${Math.floor(t / 60) + 1}′`;
+/** The match minute as people say it: the first minute after kick-off is 1′. */
+export const minuteOf = (t: number, kickOff = 0) => `${Math.floor(Math.max(0, t - kickOff) / 60) + 1}′`;
 
 /** A side's goals by scorer, in the order they first scored. Goals without a name are "Goal". */
-export function scorersOf(moments: Moment[], side: Side): { name: string; minutes: string }[] {
+export function scorersOf(moments: Moment[], side: Side, kickOff = 0): { name: string; minutes: string }[] {
   const scorers = new Map<string, string[]>();
   for (const m of byTime(moments)) {
     if (m.kind !== "goal" || m.side !== side) continue;
     const name = m.player.trim() || "Goal";
-    scorers.set(name, [...(scorers.get(name) ?? []), minuteOf(m.t)]);
+    scorers.set(name, [...(scorers.get(name) ?? []), minuteOf(m.t, kickOff)]);
   }
   return [...scorers].map(([name, minutes]) => ({ name, minutes: minutes.join(" ") }));
 }
@@ -219,7 +219,9 @@ export function loadReel(key: string): ReelMatch | null {
     const hex: unknown = Array.isArray(saved.colours) ? saved.colours[side] : null;
     return typeof hex === "string" && /^#[0-9a-f]{6}$/i.test(hex) ? hex : DEFAULT_COLOURS[side];
   };
-  return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], colours: [colour(0), colour(1)], moments };
+  const at: unknown = saved.kickOff;
+  const kickOff = typeof at === "number" && Number.isFinite(at) && at > 0 ? at : 0;
+  return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], colours: [colour(0), colour(1)], moments, kickOff };
 }
 
 /** false when the browser refused to save (private window, storage full). */

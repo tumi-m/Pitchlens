@@ -51,7 +51,11 @@ test('tags are saved per file, malformed ones are dropped, a refusing browser is
   const key = reelKey({ name: 'a.mp4', size: 5 });
   assert.equal(saveReel(key, { teams: TEAMS, moments: [moment(4)] }), true);
   // Saved before teams had colours: the defaults.
-  assert.deepEqual(plain(loadReel(key)), { teams: TEAMS, colours: ['#e5484d', '#3b82f6'], moments: [moment(4)] });
+  assert.deepEqual(plain(loadReel(key)), { teams: TEAMS, colours: ['#e5484d', '#3b82f6'], moments: [moment(4)], kickOff: 0 });
+  for (const [saved, back] of [[312, 312], [-5, 0], ['9', 0], [null, 0]]) {
+    saveReel(key, { teams: TEAMS, moments: [], kickOff: saved });
+    assert.equal(loadReel(key).kickOff, back);
+  }
   saveReel(key, { teams: TEAMS, colours: ['#FACC15', '#16181d'], moments: [] });
   assert.deepEqual(plain(loadReel(key).colours), ['#FACC15', '#16181d']);
   for (const bad of [['red', '#16181d'], [7, '#16181d'], [null, '#16181d'], ['#fff"><b>', '#16181d']]) {
@@ -107,7 +111,10 @@ test('two lists share the lines, and one leaves the other what it does not need'
 
 test('minutes, scorers and long lists', () => {
   const { minuteOf, scorersOf, flow } = load();
-  assert.deepEqual([0, 59.9, 60, 1350].map(minuteOf), ['1′', '1′', '2′', '23′']);
+  assert.deepEqual([0, 59.9, 60, 1350].map((t) => minuteOf(t)), ['1′', '1′', '2′', '23′']);
+  // Filming began five minutes early; a tag from the warm-up is never minute 0 or less.
+  assert.deepEqual([100, 300, 359.9, 360, 900].map((t) => minuteOf(t, 300)), ['1′', '1′', '1′', '2′', '11′']);
+  assert.deepEqual(plain(scorersOf([moment(900, 'goal', 0, 'Lee')], 0, 300)), [{ name: 'Lee', minutes: '11′' }]);
   const goals = [moment(1350, 'goal', 0, ' Thabo '), moment(70, 'goal', 0), moment(80, 'goal', 1, 'Lee'), moment(90, 'save', 0, 'Sbu'), moment(2400, 'goal', 0, 'Thabo')];
   assert.deepEqual(plain(scorersOf(goals, 0)), [{ name: 'Goal', minutes: '2′' }, { name: 'Thabo', minutes: '23′ 41′' }]);
   const fits = (line) => line.length <= 12;

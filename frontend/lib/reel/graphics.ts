@@ -97,7 +97,7 @@ export function drawOverlay(
   const moment = replay?.goal ?? momentAt(clip, t);
   const low = height - margin - box;
   ctx.font = font(600, size);
-  const minute = minuteOf(moment.t);
+  const minute = minuteOf(moment.t, match.kickOff);
   const minuteWidth = Math.round(ctx.measureText(minute).width);
   const caption = fit(ctx, captionOf(moment, match.teams), width * 0.72 - minuteWidth - bar - pad * 3);
   panel(margin, low, bar + pad * 3 + minuteWidth + ctx.measureText(caption).width);
@@ -232,7 +232,7 @@ export function drawClosing(ctx: Context2D, width: number, height: number, match
   ctx.font = font(500, small);
   const list = (side: Side, lines: number) =>
     flow(
-      scorersOf(match.moments, side).map(({ name, minutes }) => {
+      scorersOf(match.moments, side, match.kickOff).map(({ name, minutes }) => {
         // A long name gives way before the minutes do. It is isolated: next to a name
         // written right to left, the minutes would jump to its other side.
         const tail = ` ${minutes}`;

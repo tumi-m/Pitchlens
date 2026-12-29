@@ -211,6 +211,8 @@ export type VisionHealth = {
   fullMatch?: boolean;
   /** Full matches need a prepaid match credit (the 20-second test does not). */
   creditsRequired?: boolean;
+  /** "server-offline": nothing is running at the worker's address. */
+  code?: string;
   /** false when this deployment has no VISION_SERVICE_URL/TOKEN at all. */
   configured?: boolean;
   /** The site may start ball-model training (an access code is set and the worker allows it). */

@@ -201,6 +201,17 @@ async function proxy(
       { status: 503 },
     );
   }
+  // Railway answers for an address with no running service, in its own words
+  // ("Application not found", "Application failed to respond"). Passed on, they
+  // read as a missing match or as a server that is about to come back.
+  if (hosted && (upstream.status === 404 || upstream.status === 502)) {
+    const said = await upstream.clone().json().catch(() => null);
+    if (typeof said?.message === "string" && /^application (not found|failed to respond)/i.test(said.message))
+      return Response.json(
+        { detail: "The analysis server is offline.", code: "server-offline", available: false, hosted, accessRequired: !!accessCode },
+        { status: 503, headers: { "Cache-Control": "no-store" } },
+      );
+  }
   if (route === "health") {
     const data = await upstream.json().catch(() => ({}));
     return Response.json(

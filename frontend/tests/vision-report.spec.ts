@@ -1074,7 +1074,12 @@ test("dragging the video's own scrubber stops the highlight reel", async ({ page
   await bar.getByRole("button", { name: "Play highlights (2)" }).click();
   await expect(bar).toContainText("Highlight 1 of 2");
   // A seek the page did not make (the native controls) hands the video back to the viewer.
-  await page.evaluate(() => { document.querySelector("video")!.currentTime = 3.5; });
+  // The clock may tick before the browser reports the seek: that is not the clip ending.
+  await page.evaluate(() => {
+    const video = document.querySelector("video")!;
+    video.currentTime = 3.5;
+    video.dispatchEvent(new Event("timeupdate"));
+  });
   await expect(bar.getByRole("button", { name: "Play highlights (2)" })).toBeVisible();
   await page.waitForTimeout(1500);
   await expect(bar).not.toContainText("Highlight 2 of 2");

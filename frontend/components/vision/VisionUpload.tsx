@@ -393,7 +393,16 @@ export function VisionUpload({ onManual }: { onManual: () => void }) {
               role="alert"
               className="border border-amber-500/40 bg-amber-500/10 rounded-xl p-4 text-sm space-y-2"
             >
-              {local ? (
+              {health.code === "server-offline" ? (
+                <>
+                  <p className="font-semibold">AI reports are offline right now.</p>
+                  <p>
+                    Uploads cannot start until the analysis server is back. You can still make highlights
+                    from this match: they are made on your own device.
+                  </p>
+                  <Link href="/reel" className="pitch-button-primary min-h-11">Make match highlights</Link>
+                </>
+              ) : local ? (
                 <>
                   <p className="font-semibold">
                     Start the local vision worker to analyse a match.

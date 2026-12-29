@@ -1,6 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getApps, initializeApp, applicationDefault } from "firebase-admin/app";
-import { getAuth } from "firebase-admin/auth";
 import { timingSafeEqual } from "node:crypto";
 export const maxDuration = 30;
 export const runtime = "nodejs";
@@ -75,6 +73,10 @@ export async function POST(request: NextRequest) {
           { error: "Sign in to use AI detection." },
           { status: 401 },
         );
+      // Loaded only where sign-in is used: loading it at the top crashed the whole
+      // route on Vercel, on sites that never touch Firebase too.
+      const { getApps, initializeApp, applicationDefault } = await import("firebase-admin/app");
+      const { getAuth } = await import("firebase-admin/auth");
       const app =
         getApps()[0] ??
         initializeApp({
