@@ -97,6 +97,27 @@
   /* text-base: iOS Safari zooms the page into any field under 16 px and stays zoomed. */
   .pitch-input { @apply bg-pitch-black border border-pitch-indigo-soft/50 rounded-xl px-4 py-3 text-base text-pitch-white focus:outline-none focus:ring-2 focus:ring-pitch-green; }
 }
+@layer components {
+  /* Our own thumb: its size places the dots above the line exactly over the moments they mark. */
+  .reel-scrub { @apply block w-full h-7 cursor-pointer appearance-none bg-transparent rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pitch-green; }
+  .reel-scrub::-webkit-slider-runnable-track {
+    @apply h-1 rounded-full;
+    background: linear-gradient(#65E6A4, #65E6A4) no-repeat 0 / calc(10px + (100% - 20px) * var(--at)) rgb(255 255 255 / .2);
+  }
+  .reel-scrub::-moz-range-track { @apply h-1 rounded-full; background: rgb(255 255 255 / .2); }
+  .reel-scrub::-moz-range-progress { @apply h-1 rounded-full bg-pitch-green; }
+  .reel-scrub::-webkit-slider-thumb { @apply appearance-none size-5 -mt-2 rounded-full bg-white shadow; }
+  .reel-scrub::-moz-range-thumb { @apply size-5 border-0 rounded-full bg-white shadow; }
+
+  /* The same reaction the score has in the finished video. */
+  .score-tick { animation: score-tick 1.2s ease-out; }
+  @keyframes score-tick {
+    0% { transform: scale(1); background-color: var(--kit); color: var(--ink); }
+    12% { transform: scale(1.26); background-color: var(--kit); color: var(--ink); }
+    45% { background-color: var(--kit); color: var(--ink); }
+    100% { transform: scale(1); background-color: transparent; }
+  }
+}
 button:focus-visible, a:focus-visible { outline: 2px solid #65e6a4; outline-offset: 4px; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
