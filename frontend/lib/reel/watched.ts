@@ -215,6 +215,15 @@ export function summarise(stretches: Stretch[], seen: number, missed: [number, n
   return { ball: [Math.round(ball[0]), Math.round(ball[1])], corners: count(events, "corner"), freeKicks: count(events, "free_kick"), seen, missed };
 }
 
+/** What the AI still has to do for the numbers to be whole. A possible goal is settled once a person has answered it. */
+export function unfinished(watched: Watched | undefined, moments: Moment[]) {
+  const missed = watched?.missed ?? [];
+  const unread = watched?.unread ?? [];
+  const unlooked = (watched?.unlooked ?? []).filter((u) => !u.goal || moments.some((m) => m.kind === "found" && Math.abs(m.t - u.t) < 1)).length;
+  const more = missed.length > 0 || unlooked > 0;
+  return { missed, unread, unlooked, more, partial: more || unread.length > 0 };
+}
+
 export type StatRow = { label: string; values: [number, number]; percent?: boolean };
 
 export function statRows(watched: Watched, moments: Moment[]): StatRow[] {

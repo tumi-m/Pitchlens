@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, Download, Film, Flag, Loader2, Pause, Play, Share2 } from "lucide-react";
 import { ACCESS_CODE_CHARACTERS, cleanAccessCode, clockTime, setVisionAccessCode, sizeLabel, visionAccessCode } from "@/lib/review/vision";
 import { ReelError, cutReel, measureSeconds, takesExtras, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
@@ -10,9 +10,10 @@ import {
 } from "@/lib/reel/reel";
 import { CannotListen, listenForMoments } from "@/lib/reel/listen";
 import { WatchError, keepPaid, megabytesToSend, paidFor, watchMatch, type KitsSeen, type WatchResult } from "@/lib/reel/watch";
-import { flip, merge, type Watched } from "@/lib/reel/watched";
+import { flip, merge, unfinished, type Watched } from "@/lib/reel/watched";
 import { holdWakeLock } from "@/lib/wakeLock";
 import { Checker } from "./Checker";
+import { ExampleResult } from "./ExampleResult";
 import { KitQuestion } from "./KitQuestion";
 import { MatchStats } from "./MatchStats";
 import { MomentList } from "./MomentList";
@@ -30,7 +31,8 @@ const spans = (missed: [number, number][]) => missed.map(([from, to]) => `${cloc
 const TAG_KEYS: Record<string, MomentKind> = { g: "goal", c: "chance", s: "save", k: "highlight" };
 const swap = <T,>(pair: [T, T], side: Side, value: T): [T, T] => (side === 0 ? [value, pair[1]] : [pair[0], value]);
 
-export function ReelMaker() {
+/** `ai`: whether this site's AI was on when the page was built, until the site has answered. `children`: more to read before a video is chosen. */
+export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode }) {
   const player = useRef<HTMLVideoElement>(null);
   const building = useRef<AbortController | null>(null);
   const listening = useRef<AbortController | null>(null);
@@ -44,6 +46,8 @@ export function ReelMaker() {
   const [canWatch, setCanWatch] = useState<boolean | null>(null);
   /** The setting the site's owner still has to add before the AI can watch. */
   const [needs, setNeeds] = useState<string | null>(null);
+  /** The site did not say whether its AI can watch: the free way works meanwhile, but not without a word. */
+  const [unreached, setUnreached] = useState(false);
   const [watch, setWatch] = useState<{ done: number; doing: string } | null>(null);
   const [watched, setWatched] = useState<Watched | undefined>();
   const [code, setCode] = useState("");
@@ -86,12 +90,7 @@ export function ReelMaker() {
   );
   const ordered = useMemo(() => byTime(moments), [moments]);
   const clips = useMemo(() => clipsFor(moments, duration), [moments, duration]);
-  const missed = watched?.missed ?? [];
-  const unread = watched?.unread ?? [];
-  // A possible goal is settled once a person has answered it.
-  const unlooked = (watched?.unlooked ?? []).filter((u) => !u.goal || moments.some((m) => m.kind === "found" && Math.abs(m.t - u.t) < 1)).length;
-  const more = missed.length > 0 || unlooked > 0;
-  const partial = more || unread.length > 0;
+  const { missed, unread, unlooked, more, partial } = unfinished(watched, moments);
   const match = useMemo<ReelMatch>(() => ({ teams: names, colours, moments: ordered, kickOff, partial }), [names, colours, ordered, kickOff, partial]);
   const score = finalScore(moments);
   const originalBytes = file && duration ? (file.size / duration) * reelSeconds(clips) : 0;
@@ -112,25 +111,35 @@ export function ReelMaker() {
     let here = true;
     let timer: ReturnType<typeof setTimeout>;
     let tries = 0;
+    let answered = false;
+    const stop = () => { window.removeEventListener("online", check); window.removeEventListener("focus", check); };
     const check = async () => {
       clearTimeout(timer);
       const said = await fetch("/api/watch").then((r) => (r.ok ? r.json() : null)).catch(() => null);
       if (!here) return;
       if (typeof said?.available === "boolean") {
-        window.removeEventListener("online", check);
+        answered = true;
+        // Its owner may be switching it on in another tab.
+        if (said.available) stop();
+        setUnreached(false);
         setCanWatch(said.available);
         setNeeds(said.available ? null : said.needs ?? null);
         return;
       }
+      if (answered) return;
       // A weak signal is not a "no". The free way starts meanwhile, and the question is asked again.
-      if (++tries === 2) setCanWatch((now) => now ?? false);
+      if (++tries === 2) {
+        setCanWatch((now) => now ?? false);
+        setUnreached(true);
+      }
       if (tries < 8) timer = setTimeout(check, 2000 * tries);
     };
     setCode(visionAccessCode());
     setAskCode(!visionAccessCode());
     window.addEventListener("online", check);
+    window.addEventListener("focus", check);
     void check();
-    return () => { here = false; clearTimeout(timer); window.removeEventListener("online", check); };
+    return () => { here = false; clearTimeout(timer); stop(); };
   }, []);
   // A phone that goes to sleep stops cutting pictures and making the video.
   const busy = watch !== null || makeNext || progress !== null;
@@ -501,29 +510,48 @@ export function ReelMaker() {
     </label>
   );
 
-  if (!file)
+  // Said wherever the person is: without it, the page would look like tagging by hand is all it can do.
+  const noAnswer = unreached && (
+    <div role="alert" className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 space-y-3 text-sm text-amber-100">
+      <p>This page could not reach the AI, so it cannot watch the match for you yet. Load the page again{file && " and choose the video again"}.</p>
+      <button className="pitch-button-secondary min-h-11" onClick={() => location.reload()}>Load again</button>
+    </div>
+  );
+
+  if (!file) {
+    const watches = canWatch ?? ai;
     return (
-      <div className="max-w-xl mx-auto pt-12 space-y-6">
-        <h1 className="text-4xl font-bold leading-tight">Turn your match video into highlights</h1>
-        <p className="text-pitch-muted leading-relaxed">
-          {canWatch
-            ? "AI watches the match, counts the goals, shots and possession, and makes one short video with the score on screen, ready for the team chat."
-            : "Pitchlens finds the loud moments for you. Say which were goals and get one short video with the score on screen, ready for the team chat."}
-        </p>
-        {picker("Choose match video", "pitch-button-primary w-full sm:w-auto py-4 px-8 text-base")}
-        <p className="text-sm text-pitch-muted">
-          {canWatch
-            ? "Any length. The video stays on this device; the AI gets small pictures from it, and only when you ask."
-            : "Free, any length. The video stays on this device: nothing is uploaded, so it uses no data."}
-        </p>
-        {needs && (
-          <p className="text-sm text-pitch-muted border-t border-white/10 pt-6">
-            AI can do all of this by itself, but it is switched off on this site. For the owner: set{" "}
-            <code className="text-white break-all">{needs}</code> in Vercel, then redeploy.
-          </p>
-        )}
+      <div className="max-w-6xl mx-auto pt-8 lg:pt-20">
+        <div className="grid lg:grid-cols-[1.15fr_1fr] gap-12 lg:gap-16 items-center">
+          <div className="space-y-6 min-w-0">
+            <h1 className="text-4xl sm:text-6xl font-bold leading-[1.08] tracking-tight text-balance">
+              {watches ? "AI watches your match for you" : "Turn your match video into highlights"}
+            </h1>
+            <p className="text-lg text-pitch-muted leading-relaxed max-w-lg">
+              {watches
+                ? "Choose the video. AI watches the match, counts the goals, shots and possession, and makes one short highlights video for the team chat."
+                : "Pitchlens finds the loud moments for you. Say which were goals and get one short video with the score on screen, ready for the team chat."}
+            </p>
+            {picker("Choose match video", "pitch-button-primary w-full sm:w-auto py-4 px-10 text-lg")}
+            <p className="text-sm text-pitch-muted max-w-lg">
+              {watches
+                ? "Any length. The video stays on this device; the AI gets small pictures from it, and only when you ask."
+                : "Free, any length. The video stays on this device: nothing is uploaded, so it uses no data."}
+            </p>
+            {noAnswer}
+            {needs && (
+              <p className="text-sm text-pitch-muted border-t border-white/10 pt-6">
+                AI can do all of this by itself, but it is switched off on this site. For the owner: set{" "}
+                <code className="text-white break-all">{needs}</code> in Vercel, then redeploy.
+              </p>
+            )}
+          </div>
+          {watches && <ExampleResult />}
+        </div>
+        {children}
       </div>
     );
+  }
 
   const alert = (by: "video" | "make") =>
     error?.by === by && <p role="alert" className="rounded-xl border border-red-400/30 bg-red-400/10 p-4 text-sm text-red-200">{error.text}</p>;
@@ -574,6 +602,86 @@ export function ReelMaker() {
           </button>
         )}
       </div>
+    </>
+  );
+  // Before the AI has watched there is one thing to do. The rest would look like work.
+  const simple = !!canWatch && !watch && !watched && !whose && !moments.length && progress === null && !reel;
+  const board = (
+    <Scoreboard
+      teams={teams}
+      names={names}
+      colours={colours}
+      score={score}
+      ticks={ticks}
+      onName={(s, name) => setTeams((t) => swap(t, s, name))}
+      onColour={(s, hex) => setColours((c) => swap(c, s, hex))}
+    />
+  );
+  /** Beside the video on a wide screen, so the one thing to do is in sight. */
+  const before = !!canWatch && !watch && !watched && !whose;
+  const offer = (
+    <>
+      {!watch && !whose && (watched ? partial : canWatch) && (
+        <form className="rounded-xl bg-white/5 p-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void watchForMe(); }}>
+          {missed.length > 0 ? (
+            <p>The AI has not seen <span className="font-semibold tabular-nums">{spans(missed)}</span> yet, so the score may miss goals.</p>
+          ) : unlooked > 0 && (
+            <p>The AI still has to look closely at {unlooked === 1 ? "one moment" : `${unlooked} moments`}, so the numbers may change.</p>
+          )}
+          {unread.length > 0 && (
+            <p>
+              The video cannot be read at <span className="font-semibold tabular-nums">{spans(unread)}</span>. If there was a goal, add it
+              yourself, or choose a complete copy of the file.
+            </p>
+          )}
+          {canWatch && askCode && (!watched || more) && (
+            <label className="block text-sm">
+              Access code from the Pitchlens owner
+              <input type="password" autoComplete="off" className="pitch-input w-full mt-2" value={code} onChange={(e) => setCode(e.target.value)} />
+            </label>
+          )}
+          {canWatch && (!watched || more) && (
+            <button className="pitch-button-primary w-full py-4 text-base" disabled={!duration}>
+              {watched ? "Watch the rest" : "Watch the match for me"}
+            </button>
+          )}
+          {watched ? (
+            <button
+              type="button"
+              className={`${canWatch && more ? "pitch-button-ghost" : "pitch-button-primary"} w-full min-h-11`}
+              onClick={() => {
+                setWatched({ ...watched, missed: [], unread: [], unlooked: [] });
+                setMakeNext(moments.length > 0);
+              }}
+            >
+              The score is right as it is
+            </button>
+          ) : (
+            <p className="text-sm text-pitch-muted">
+              AI finds the goals, shots, saves and possession, then makes your highlights. It sends about {megabytesToSend(duration)} MB of
+              small pictures to Anthropic&apos;s AI; the video stays here. Only use footage you may share.
+            </p>
+          )}
+        </form>
+      )}
+      {canWatch && !watch && !whose && heard === null && !moments.length && (
+        <button className="pitch-button-ghost w-full min-h-11" disabled={!duration} onClick={() => void listen(file, duration)}>
+          {watched ? "Find the loud moments instead" : "Only find the loud moments, without sending anything"}
+        </button>
+      )}
+    </>
+  );
+  const toolbox = canWatch || watch || watched || whose ? (
+    <details ref={tools} className="group border-y border-white/10">
+      <summary className="flex items-center justify-between min-h-12 cursor-pointer text-sm font-medium list-none [&::-webkit-details-marker]:hidden">
+        {simple ? "Name the teams or add a moment yourself" : "Add a moment yourself"} <ChevronDown size={18} className="text-pitch-muted transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="space-y-3 pb-4">{simple && board}{tagging}</div>
+    </details>
+  ) : (
+    <>
+      {toCheck.length > 0 && <p className="text-sm text-pitch-muted border-t border-white/10 pt-3">Something missing? Tag it yourself:</p>}
+      {tagging}
     </>
   );
   const making = progress !== null && (
@@ -657,9 +765,10 @@ export function ReelMaker() {
           </div>
         </div>
 
+        {noAnswer}
         {alert("video")}
         {whose && <KitQuestion team={names[asked]} kits={whose.kits} colours={whose.colours} onAnswer={answerKit} />}
-        {watch ? (
+        {watch && (
           <div className="rounded-xl bg-white/5 p-4 space-y-3">
             <div className="flex items-baseline justify-between gap-4">
               <p className="flex items-center gap-2 font-semibold"><Loader2 size={16} className="animate-spin" /> {watch.doing}…</p>
@@ -671,54 +780,8 @@ export function ReelMaker() {
               <button className="pitch-button-ghost min-h-11 px-3 text-sm" onClick={() => { watching.current?.abort(); watching.current = null; setWatch(null); setWhose(null); }}>Stop</button>
             </div>
           </div>
-        ) : !whose && (watched ? partial : canWatch) && (
-          <form className="rounded-xl bg-white/5 p-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void watchForMe(); }}>
-            {missed.length > 0 ? (
-              <p>The AI has not seen <span className="font-semibold tabular-nums">{spans(missed)}</span> yet, so the score may miss goals.</p>
-            ) : unlooked > 0 && (
-              <p>The AI still has to look closely at {unlooked === 1 ? "one moment" : `${unlooked} moments`}, so the numbers may change.</p>
-            )}
-            {unread.length > 0 && (
-              <p>
-                The video cannot be read at <span className="font-semibold tabular-nums">{spans(unread)}</span>. If there was a goal, add it
-                yourself, or choose a complete copy of the file.
-              </p>
-            )}
-            {canWatch && askCode && (!watched || more) && (
-              <label className="block text-sm">
-                Access code from the Pitchlens owner
-                <input type="password" autoComplete="off" className="pitch-input w-full mt-2" value={code} onChange={(e) => setCode(e.target.value)} />
-              </label>
-            )}
-            {canWatch && (!watched || more) && (
-              <button className="pitch-button-primary w-full py-4 text-base" disabled={!duration}>
-                {watched ? "Watch the rest" : "Watch the match for me"}
-              </button>
-            )}
-            {watched ? (
-              <button
-                type="button"
-                className={`${canWatch && more ? "pitch-button-ghost" : "pitch-button-primary"} w-full min-h-11`}
-                onClick={() => {
-                  setWatched({ ...watched, missed: [], unread: [], unlooked: [] });
-                  setMakeNext(moments.length > 0);
-                }}
-              >
-                The score is right as it is
-              </button>
-            ) : (
-              <p className="text-sm text-pitch-muted">
-                AI finds the goals, shots, saves and possession, then makes your highlights. It sends about {megabytesToSend(duration)} MB of
-                small pictures to Anthropic&apos;s AI; the video stays here. Only use footage you may share.
-              </p>
-            )}
-          </form>
         )}
-        {canWatch && !watch && !whose && heard === null && !moments.length && (
-          <button className="pitch-button-ghost w-full min-h-11" disabled={!duration} onClick={() => void listen(file, duration)}>
-            {watched ? "Find the loud moments instead" : "Only find the loud moments, without sending anything"}
-          </button>
-        )}
+        {!before && offer}
         {heard !== null && (
           <div className="rounded-xl bg-white/5 p-4 space-y-3">
             <p className="flex items-center gap-2 font-semibold"><Loader2 size={16} className="animate-spin" /> Listening for the big moments… {Math.floor(heard * 100)}%</p>
@@ -739,43 +802,24 @@ export function ReelMaker() {
             onAgain={() => show(toCheck[0])}
           />
         )}
-        {watch || watched || whose ? (
-          <details ref={tools} className="group border-y border-white/10">
-            <summary className="flex items-center justify-between min-h-12 cursor-pointer text-sm font-medium list-none [&::-webkit-details-marker]:hidden">
-              Add a moment yourself <ChevronDown size={18} className="text-pitch-muted transition-transform group-open:rotate-180" />
-            </summary>
-            <div className="space-y-3 pb-4">{tagging}</div>
-          </details>
-        ) : (
-          <>
-            {toCheck.length > 0 && <p className="text-sm text-pitch-muted border-t border-white/10 pt-3">Something missing? Tag it yourself:</p>}
-            {tagging}
-          </>
-        )}
+        {!before && toolbox}
         <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
           <p role="status" className="text-sm text-pitch-green min-h-5">{status}</p>
           <p className="hidden lg:block text-xs text-pitch-muted">
-            Keys: Space plays, ← → skip{!watch && !watched && ", 1 2 pick the team, G goal, C chance, S save, K skill"}
+            Keys: Space plays, ← → skip{!canWatch && !watch && !watched && ", 1 2 pick the team, G goal, C chance, S save, K skill"}
           </p>
         </div>
       </section>
 
       <aside className="space-y-5 min-w-0">
+        {before && <div className="space-y-3">{offer}{toolbox}</div>}
         {/* After the AI has watched, what it made comes first. */}
         {watched && (progress !== null ? !below && making : ready)}
-        <Scoreboard
-          teams={teams}
-          names={names}
-          colours={colours}
-          score={score}
-          ticks={ticks}
-          onName={(s, name) => setTeams((t) => swap(t, s, name))}
-          onColour={(s, hex) => setColours((c) => swap(c, s, hex))}
-        />
+        {!simple && board}
 
         {watched && <MatchStats watched={watched} moments={ordered} teams={names} colours={colours} />}
 
-        {ordered.length === 0 ? (
+        {simple ? null : ordered.length === 0 ? (
           <p className="text-sm text-pitch-muted">
             To tag a moment yourself, pick the team, then tap Goal, Chance, Save or Skill just after it happens. Each clip starts {CLIP_BEFORE} seconds before your tap.
           </p>
@@ -792,7 +836,7 @@ export function ReelMaker() {
         )}
         {!saved && <p className="text-xs text-amber-200">This browser will not save your tags. Finish before closing the page.</p>}
 
-        {progress !== null ? (!watched || below) && making : (
+        {simple ? null : progress !== null ? (!watched || below) && making : (
           <div className="space-y-3">
             <button className={`${reel && !outdated ? "pitch-button-secondary" : "pitch-button-primary"} w-full min-h-12 text-base`} disabled={!clips.length} onClick={() => void build("share", !!watched)}>
               <Film size={18} /> {reel ? "Make highlights again" : "Make highlights"}{clips.length > 0 && ` (${clockTime(shareSeconds(clips, { replays, extras, partial }))})`}

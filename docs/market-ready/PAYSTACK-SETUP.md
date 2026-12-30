@@ -1,6 +1,6 @@
 # Paystack: selling match credits
 
-One credit is one AI report on a full match. Match highlights (`/reel`) and the
+One credit is one player tracking report on a full match. Match highlights (`/reel`) and the
 20-second test are free. **No real Paystack transaction, sandbox or live, has been
 run yet:** no merchant account or key has been supplied. The tests use stand-ins.
 
@@ -54,7 +54,7 @@ Then switch to the live column and repeat steps 2 to 5 once with your own card.
 - Back up `billing-live.sqlite3` (SQLite's online backup; do not copy the file alone
   while the worker runs). It is the only record of who holds credits.
 - Publish terms and a refund policy with your business's name and contact details.
-- Settle the Ultralytics AGPL-3.0 question (DECISIONS.md): the AI report uses it, the
+- Settle the Ultralytics AGPL-3.0 question (DECISIONS.md): player tracking uses it, the
   highlights do not. AGPL allows charging, but you must offer users the worker's source
   code or buy a commercial licence.
 - Replace every secret that was on Railway in October 2026.

@@ -131,6 +131,9 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
     try {
       signal.throwIfAborted();
       const answer = await fetch(`/api/watch?step=${step}`, { method: "POST", body: form, headers: { "x-pitchlens-access": code }, signal: call.signal });
+      // The host asks a browser to prove itself now and then. Only loading a page can answer that.
+      if (answer.headers.has("x-vercel-mitigated"))
+        throw new WatchError("The website's security check stopped this page. Load the page again, choose the same video and tap again: it carries on where it stopped.", "full");
       const body = await answer.json().catch(() => null);
       if (answer.ok && body) return body as T;
       failure = typeof body?.detail === "string" ? body.detail : "The AI could not be reached.";

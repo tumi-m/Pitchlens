@@ -249,6 +249,15 @@ export function loadReel(key: string): ReelMatch | null {
   return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], colours: [colour(0), colour(1)], moments, kickOff, watched: goodWatched(saved.watched) };
 }
 
+/** The matches the AI has watched on this device, newest first. */
+export const watchedReels = () =>
+  Object.entries(readAll())
+    .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0))
+    .flatMap(([key]) => {
+      const match = loadReel(key);
+      return match?.watched ? [{ key, video: key.slice(0, key.lastIndexOf("|")), match }] : [];
+    });
+
 /** false when the browser refused to save (private window, storage full). */
 export function saveReel(key: string, match: ReelInput): boolean {
   try {

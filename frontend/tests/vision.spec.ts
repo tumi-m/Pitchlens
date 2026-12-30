@@ -1012,7 +1012,7 @@ test("the first screen is one button, and settings wait behind More options", as
   await page.route("**/api/vision/health", (r) => r.fulfill({ json: { available: true, hosted: false, diagnostics: true } }));
   await page.setViewportSize({ width: 390, height: 664 });
   await page.goto("/upload");
-  await expect(page.getByRole("heading", { name: "Get an AI report on your match" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Track how the players moved" })).toBeVisible();
   const picker = (await page.getByText("Choose match video").boundingBox())!;
   expect(picker.y + picker.height).toBeLessThan(664);
   await expect(page.getByRole("button", { name: "Analyse match", exact: true })).toHaveCount(0);
@@ -1119,7 +1119,7 @@ test("the home page footer links the privacy page", async ({ page }) => {
 test("with the analysis server offline the upload page says so and offers highlights", async ({ page }) => {
   await page.route("**/api/vision/health", (r) => r.fulfill({ status: 503, json: { detail: "The analysis server is offline.", code: "server-offline", available: false, hosted: true } }));
   await page.goto("/upload");
-  await expect(page.getByText("AI reports are offline right now.")).toBeVisible();
+  await expect(page.getByText("Player tracking is offline right now.")).toBeVisible();
   await page.getByRole("link", { name: "Make match highlights" }).click();
   await expect(page).toHaveURL(/\/reel$/);
 });

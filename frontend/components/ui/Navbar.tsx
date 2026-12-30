@@ -49,8 +49,8 @@ function UploadStatus({ pathname }: { pathname: string }) {
 }
 
 const navLinks = [
-  { href: '/reel', label: 'Highlights', icon: Film },
-  { href: '/upload', label: 'AI report', icon: Upload },
+  { href: '/reel', label: 'New match', icon: Film },
+  { href: '/upload', label: 'Player tracking', icon: Upload },
   { href: '/dashboard', label: 'Your matches', icon: LayoutDashboard },
 ];
 

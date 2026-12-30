@@ -3,7 +3,7 @@ import { CreditNote } from "./CreditNote";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { ChevronDown, Loader2 } from "lucide-react";
+import { ArrowRight, ChevronDown, Loader2 } from "lucide-react";
 import { inspectVideo, PreflightRejected, VideoPreflight } from "@/lib/review/preflight";
 import { clockTime } from "@/lib/review/vision";
 import { Navbar } from "@/components/ui/Navbar";
@@ -424,20 +424,29 @@ export function VisionUpload({ onManual }: { onManual: () => void }) {
         <div className="max-w-xl mx-auto space-y-6">
           <div className="space-y-3">
             <h1 className={`${chosen || busy ? "text-2xl" : "text-4xl"} font-bold leading-tight`}>
-              Get an AI report on your match
+              Track how the players moved
             </h1>
             {!chosen && !busy && (
               <p className="text-pitch-muted leading-relaxed">
-                Upload the video and the computer follows both teams: how far they ran, who had the ball, and the
-                passes and shots it could find.
+                Upload the video and the computer follows both teams: how far they ran, and the passes it could find.
+                You help it by marking a few points on the pitch.
               </p>
+            )}
+            {!chosen && !busy && (
+              <Link href="/reel" className="flex items-center justify-between gap-4 rounded-xl bg-white/5 p-4 hover:bg-white/10 transition-colors">
+                <span>
+                  <span className="block font-semibold">Want the score, stats and highlights?</span>
+                  <span className="block text-sm text-pitch-muted mt-1">Start here instead. No upload and nothing to set up.</span>
+                </span>
+                <ArrowRight size={20} aria-hidden className="shrink-0 text-pitch-green" />
+              </Link>
             )}
           </div>
           {health && !available && (
             <div role="alert" className="border border-amber-500/40 bg-amber-500/10 rounded-xl p-4 text-sm space-y-3">
               {health.code === "server-offline" ? (
                 <>
-                  <p className="font-semibold">AI reports are offline right now.</p>
+                  <p className="font-semibold">Player tracking is offline right now.</p>
                   <p>
                     Uploads cannot start until the analysis server is back. You can still make highlights
                     from this match: they are made on your own device.
@@ -576,13 +585,6 @@ export function VisionUpload({ onManual }: { onManual: () => void }) {
                 )}
               </div>
               {health?.creditsRequired && available && <CreditNote />}
-              {health?.code !== "server-offline" && (
-                <p className="border-t border-white/10 pt-5 text-sm text-pitch-muted">
-                  Just want the goals?{" "}
-                  <Link href="/reel" className="text-pitch-green font-medium hover:underline">Make match highlights</Link>, free and
-                  without uploading.
-                </p>
-              )}
             </div>
           ) : (
             <div className="space-y-6">

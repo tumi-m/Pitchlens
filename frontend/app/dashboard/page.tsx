@@ -1,5 +1,6 @@
 "use client";
 import { VisionJobs } from "@/components/vision/VisionJobs";
+import { WatchedMatches } from "@/components/reel/WatchedMatches";
 import { ImportReview } from "@/components/review/ImportReview";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -29,6 +30,7 @@ export default function DashboardIndexPage() {
   const { matches, loading } = useUserMatches(user?.uid ?? "guest");
   // Vision analyses count as matches too: null until their list has been read.
   const [visionCount, setVisionCount] = useState<number | null>(null);
+  const [watchedCount, setWatchedCount] = useState(0);
 
   if (authLoading) return <LoadingScreen />;
 
@@ -49,13 +51,14 @@ export default function DashboardIndexPage() {
             </div>
             <div className="flex flex-wrap gap-3 items-start">
               <ImportReview userId={user?.uid ?? "guest"} />
-              <Link href="/upload" className="pitch-button-primary gap-2">
+              <Link href="/reel" className="pitch-button-primary gap-2">
                 <Plus size={16} /> New Match
               </Link>
             </div>
           </div>
 
           <LegacyPurgedNotice />
+          <WatchedMatches onCount={setWatchedCount} />
           <VisionJobs onCount={setVisionCount} />
           {loading ? (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -64,7 +67,7 @@ export default function DashboardIndexPage() {
               ))}
             </div>
           ) : matches.length === 0 ? (
-            visionCount === 0 ? <EmptyState /> : null
+            visionCount === 0 && !watchedCount ? <EmptyState /> : null
           ) : (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {matches.map((match, i) => (
@@ -225,11 +228,10 @@ function EmptyState() {
         No matches yet
       </h2>
       <p className="text-pitch-muted mb-6">
-        Upload a match video to detect players and the ball automatically, or
-        open a manual review to tag moments yourself.
+        Choose a match video and its score, stats and highlights appear here.
       </p>
-      <Link href="/upload" className="pitch-button-primary">
-        Upload First Match
+      <Link href="/reel" className="pitch-button-primary">
+        Choose match video
       </Link>
     </div>
   );

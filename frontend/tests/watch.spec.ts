@@ -39,6 +39,9 @@ async function start(page: Page, before?: () => Promise<void>, video: string | {
   await page.getByRole("button", { name: "Watch the match for me" }).click();
 }
 
+/** Names and tags can be given before the AI watches, but wait folded away. */
+const unfold = (page: Page) => page.getByText("Name the teams or add a moment yourself").click();
+
 test("one tap: score, stats and highlights arrive without tagging anything", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const asked = await ai(page);
@@ -99,12 +102,16 @@ test("stopping sends nothing more and leaves tagging as it was", async ({ page }
   await page.getByRole("button", { name: "Stop" }).click();
   await expect(page.getByRole("button", { name: "Watch the match for me" })).toBeVisible();
   await expect(page.getByRole("alert").filter({ hasText: /AI/ })).toHaveCount(0);
+  await unfold(page);
   await expect(page.getByRole("button", { name: "Goal", exact: true })).toBeEnabled();
 });
 
 test("a typed team name leads to one question, and the goal goes to the right side", async ({ page }) => {
   await ai(page);
-  await start(page, () => page.getByLabel("Team 1").fill("Lions"));
+  await start(page, async () => {
+    await unfold(page);
+    await page.getByLabel("Team 1").fill("Lions");
+  });
   const question = page.getByRole("region", { name: "Which kit" });
   await expect(question).toContainText("Which kit is Lions?");
   await expect(page.getByTestId("reel-ready")).toHaveCount(0);
@@ -119,6 +126,7 @@ test("a typed team name leads to one question, and the goal goes to the right si
 test("a goal already tagged by hand is not counted twice", async ({ page }) => {
   await ai(page);
   await start(page, async () => {
+    await unfold(page);
     // People tap after they have seen it: the goal is at 20 s.
     await page.locator("video").first().evaluate((v: HTMLVideoElement) => { v.currentTime = 28; });
     await expect(page.getByText("0:28 /")).toBeVisible();
@@ -262,6 +270,7 @@ test("a wrong code while watching the rest asks for the code again", async ({ pa
 test("picking only your own colour is enough: the other team gets the kit it wears", async ({ page }) => {
   await ai(page);
   await start(page, async () => {
+    await unfold(page);
     await page.getByRole("button", { name: /^Colour for Home/ }).click();
     await page.getByRole("button", { name: "Black" }).click();
   });
@@ -444,4 +453,32 @@ test("an AI that stays busy is not waited for all night, and what it has seen is
   busy = false;
   await page.getByRole("button", { name: "Watch the rest" }).click();
   await expect(page.getByText(/still has to look closely/)).toHaveCount(0, { timeout: 30_000 });
+});
+
+test("a security check in the middle of a match is explained, and nothing is paid for twice", async ({ page }) => {
+  let blocked = false;
+  const asked = await ai(page, { stretch: SHOTS });
+  await page.route("**/api/watch?step=look", (r) => (blocked ? r.fulfill({ status: 403, headers: { "x-vercel-mitigated": "challenge" }, body: "<html>" }) : r.fallback()));
+  blocked = true;
+  await start(page);
+  await expect(page.getByRole("alert").filter({ hasText: "security check stopped this page" })).toBeVisible({ timeout: 30_000 });
+  const before = asked.filter((a) => a.step !== "look").length;
+  blocked = false;
+  await page.reload();
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByText(/still has to look closely/)).toHaveCount(0, { timeout: 30_000 });
+  expect(asked.filter((a) => a.step !== "look").length).toBe(before);
+});
+
+test("a watched match is kept under Your matches", async ({ page }) => {
+  await ai(page);
+  await start(page);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await page.goto("/dashboard");
+  const kept = page.getByRole("region", { name: "Watched by AI" });
+  await expect(kept).toContainText(/Yellow0Black1/);
+  await expect(kept).not.toContainText("Not finished");
+  await kept.getByText("Stats").click();
+  await expect(kept).toContainText("0Shots1");
 });

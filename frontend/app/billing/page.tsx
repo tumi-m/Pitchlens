@@ -128,7 +128,7 @@ export default function BillingPage() {
       <header className="space-y-3">
         {live ? <>
           <h1 className="text-3xl font-bold text-pitch-white">Match credits</h1>
-          <p className="text-pitch-muted">One credit is one AI report on a full match. If the analysis fails or you cancel it, the credit comes back by itself.
+          <p className="text-pitch-muted">One credit is one player tracking report on a full match. If the analysis fails or you cancel it, the credit comes back by itself.
             Making highlights is always free.</p>
         </> : <>
           <p className="text-pitch-green text-xs uppercase tracking-widest">South Africa · ZAR · Test mode</p>
