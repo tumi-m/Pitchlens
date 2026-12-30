@@ -1,6 +1,6 @@
 import { DEFAULT_COLOURS, KIT_COLOURS, loadReel, type Moment } from "./reel";
 import {
-  LOOK_BACK, candidates, matchStart, momentsFrom, once, outsideShootOut, questionHead, searches, summarise, unchecked, unfinished,
+  LOOK_BACK, candidates, matchStart, momentsFrom, once, outsideShootOut, passedOver, questionHead, searches, summarise, unchecked, unfinished,
   type Candidate, type Kits, type Seen, type Spell, type Stretch, type Verdict, type Watched,
 } from "./watched";
 
@@ -74,10 +74,15 @@ export type Paid = {
   answers: Record<string, unknown>;
   /** The person said the teams are the other way round. */
   flipped?: boolean;
+  /** What the teams were called when that was said. */
+  called?: [string, string];
   /** Seconds between the pictures its answers are about. */
   every?: number;
   /** Questions the AI had no useful answer to, by name. Each try costs money: only a person asks them again. */
   hopeless?: string[];
+  /** In what words a question went out: where a part of a stretch ended, how large the pictures of a look were. In the same
+   * words, an answer that was under way when the page was closed costs nothing. */
+  asked?: Record<string, number | "close" | "wide">;
 };
 const STORE = "pitchlens-watched";
 /** The latest videos: many matches are filmed as two files. */
@@ -213,7 +218,7 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
     const hangUp = () => call.abort();
     const began = Date.now();
     const patience = setTimeout(() => {
-      heavy = !fetching && !hold;
+      heavy = !fetching;
       hangUp();
     }, fetching ? PATIENCE.fetch : hold ? PATIENCE.hold : PATIENCE.send);
     signal.addEventListener("abort", hangUp, { once: true });
@@ -230,14 +235,16 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
       const body = await answer.json().catch(() => null);
       if (answer.status === 202) {
         sent = taken = true;
+        heavy = false;
         if (name) line.taken.add(name);
         // The line works: what broke before does not count towards giving up. What failed does.
         attempt = failures - 1;
         continue;
       }
-      if (fetching && body?.code === "unknown") {
-        // It never arrived. Or the server took it and then lost sight of it, which must not happen to the next ones.
-        line.hold ||= taken;
+      if (fetching && (body?.code === "unknown" || body?.code === "again")) {
+        // It never arrived, or it failed while nobody asked. Or the server took it and then lost sight of it, which must
+        // not happen to the next ones.
+        line.hold ||= taken && body.code === "unknown";
         if (name) line.taken.delete(name);
         if (heavy) {
           line.sent(weight(pictures), 2 * PATIENCE.send);
@@ -323,6 +330,10 @@ export async function watchMatch(
     atOnce = Math.min(AT_ONCE, atOnce + 0.5);
     if (carriesOn(paid)) paid.every = EVERY;
     paid.answers[question] = answer;
+    keepPaid(paid);
+  };
+  const goesOut = (question: string, as: number | "close" | "wide") => {
+    (paid.asked ??= {})[question] = as;
     keepPaid(paid);
   };
   /** Why the AI will answer nothing more. What it has said so far still counts. */
@@ -548,9 +559,12 @@ export async function watchMatch(
           let end = i;
           while (end < pictures.length && !covered(pictures[end])) end++;
           const rest = pictures.slice(i, end);
-          const pieces = Math.ceil(weight(rest) / room());
-          const whole = pieces === 1 || (rest.length === pictures.length && (await known("stretch", rest, kits, "", line)));
-          const some = whole ? rest : rest.slice(0, Math.ceil(rest.length / pieces));
+          const start = `from ${rest[0].t.toFixed(1)}`;
+          const until = Number(paid.asked?.[start]);
+          const before = rest.filter((p) => p.t <= until);
+          const again = before.length > 0 && (await known("stretch", before, kits, "", line));
+          const some = again ? before : rest.slice(0, Math.ceil(rest.length / Math.ceil(weight(rest) / room())));
+          goesOut(start, some[some.length - 1].t);
           const [from, to] = [some[0].t, some[some.length - 1].t];
           const { events, ball } = await ask<{ events: Said<Seen>[]; ball: Said<Spell>[] }>("stretch", some, kits, "", line);
           const inside = (t: number) => Math.min(to, Math.max(from, t));
@@ -598,8 +612,8 @@ export async function watchMatch(
     const placeOf = (c: Candidate) => (c.spread ? Math.max(0, (c.sign ?? c.t + LOOK_BACK / 2) - 3) : c.t);
     // Every look already paid for counts, also if this time other moments would have been picked.
     const looks = Object.entries(paid.answers).flatMap(([question, answer]) => (question.startsWith("look ") ? [(answer as Looked).of] : []));
-    const verdicts = () =>
-      looks.flatMap((c): Verdict[] => {
+    const verdicts = () => {
+      const seen = looks.flatMap((c): Verdict[] => {
         const v = said(c);
         // Possibly a goal nobody checked: a person decides, rather than it going missing. What was seen is the sign of it.
         if (!v) return c.goal ? [{ what: c.spread ? "earlier_goal" : "goal", t: placeOf(c), team: c.team ?? 0, sure: false, unseen: true }] : [];
@@ -607,6 +621,8 @@ export async function watchMatch(
         const t = v.what === "earlier_goal" ? times[0] : Math.min(times[times.length - 1], Math.max(times[0], v.t));
         return [{ what: v.what, sure: v.sure, t, team: side(v.team), look: c.t, off: c.spread ? 0 : Math.abs(t - c.t) }];
       });
+      return [...seen, ...passedOver(seen, looks)];
+    };
     const hintFor = (c: Candidate) => `${Math.round(c.t)} s, ${c.note}`;
     let next = candidates(events, await loud.catch(() => []), looksFor(duration), looks.filter((l) => !l.spread));
     let from = 0.7;
@@ -621,8 +637,15 @@ export async function watchMatch(
         times: around,
         // Too much for the server, or for a slow line: then smaller ones have to do.
         cut: async (at, c) => {
+          const before = paid.asked?.[about(c)];
+          if (before) {
+            const same = await cut(before === "wide" ? wide : close, at, 0.72);
+            if (same.length && (await known("look", same, kits, hintFor(c), line))) return same;
+          }
           const sharp = await cut(close, at, 0.72);
-          return weight(sharp) > room() && !(await known("look", sharp, kits, hintFor(c), line)) ? cut(wide, at, 0.72) : sharp;
+          const heavy = weight(sharp) > room();
+          goesOut(about(c), heavy ? "wide" : "close");
+          return heavy ? cut(wide, at, 0.72) : sharp;
         },
         ask: async (c, pictures) => {
           const answer: Looked = { ...(await ask<Said<Verdict>>("look", pictures, kits, hintFor(c), line)), of: c };

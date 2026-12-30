@@ -48,9 +48,14 @@ async function fetchIt(url, { method = 'GET', body } = {}) {
   const question = { step: at.searchParams.get('step'), times: JSON.parse(body.get('times')), kits: JSON.parse(body.get('kits')), hint: body.get('hint'), bytes: pictures.reduce((sum, p) => sum + p.size, 0) };
   const seconds = question.bytes / line.speed;
   if (!line.takes) line.asked.push(question);
-  await pause(Math.min(seconds, 240));
-  if (seconds > 240) throw new DOMException('hung up', 'AbortError');
+  const patience = at.searchParams.has('hold') ? 300 : 240;
+  await pause(Math.min(seconds, patience));
+  if (seconds > patience) {
+    line.late++;
+    throw new DOMException('hung up', 'AbortError');
+  }
   question.arrived = true;
+  const came = FastDate.now();
   const said = () => line.on(question) ?? Response.json(ai(question), { headers: { 'x-pitchlens-waited': '1' } });
   if (!line.takes) return said();
   // Like the site: a question has a name, is worked on once, and the page hears "still working" after 25 seconds.
@@ -61,12 +66,14 @@ async function fetchIt(url, { method = 'GET', body } = {}) {
     line.asked.push(question);
     const ready = FastDate.now() + line.takes * 1000;
     const answer = said();
-    const tell = () => (FastDate.now() < ready ? Response.json({ working: true }, { status: 202, headers: { 'x-pitchlens-waited': '1' } }) : answer.clone());
+    const tell = () => (FastDate.now() < ready ? Response.json({ working: true }, { status: 202 }) : answer.clone());
     line.kept.set(own, tell);
     realTimeout(() => { tell.failed = !answer.ok; }, (line.takes * 1000) / FASTER);
   }
-  await pause(Math.min(line.takes, 25));
-  return line.kept.get(own)();
+  await pause(at.searchParams.has('hold') ? line.takes : Math.min(line.takes, 25));
+  const { status, body: words } = line.kept.get(own)();
+  // From this the page knows how long the sending took.
+  return new Response(words, { status, headers: { 'x-pitchlens-waited': `${Math.max(1, FastDate.now() - came)}` } });
 }
 
 const cache = {};
@@ -146,7 +153,7 @@ function whole({ watched, moments, kickOff, done, refused }) {
 beforeEach(() => {
   stored.clear();
   video = { broken: () => false, reads: 0, small: 28_000, large: 59_000 };
-  line = { down: () => false, speed: Infinity, asked: [], kept: new Map(), takes: 0, on: () => null };
+  line = { down: () => false, speed: Infinity, asked: [], kept: new Map(), takes: 0, late: 0, on: () => null };
 });
 
 test('a whole match comes out as it was: score, sides, numbers, minutes, and a shoot-out that does not count', async () => {
@@ -197,8 +204,7 @@ test('over a slow line the questions get smaller until they arrive', async () =>
   const seen = await watch();
   whole(seen);
   assert.equal(asOften(), 1);
-  const late = line.asked.filter((q) => !q.arrived);
-  assert.ok(late.length <= 2, `${late.length} given up`);
+  assert.ok(line.late <= 2, `${line.late} given up`);
   assert.ok(Math.max(...line.asked.filter((q) => q.step === 'stretch').map((q) => q.bytes)) < 700_000);
 });
 
@@ -280,18 +286,38 @@ test('what looks like a goal before the first kick-off anybody saw is a question
   assert.deepEqual((await watch(undefined, { loud: Promise.resolve([60]) })).moments, []);
 });
 
-test('after the page was loaded again, a slow line does not buy in small pieces what the server has whole', async () => {
-  line.takes = 60;
-  const stop = new AbortController();
-  line.on = () => { if (line.asked.filter((q) => q.step === 'stretch').length >= 4) realTimeout(() => stop.abort(), 5); return null; };
-  const paid = paidFor('again.mp4|1', ['#e5484d', '#3b82f6']);
-  await assert.rejects(watch(paid, { signal: stop.signal }));
-  const sent = line.asked.filter((q) => q.step === 'stretch').length;
-  assert.ok(sent >= 4, `${sent}`);
-  line.on = () => null;
-  line.speed = 20_000;
-  whole(await watch(paid));
-  const looked = line.asked.filter((q) => q.step === 'stretch').flatMap((q) => q.times);
-  assert.equal(new Set(looked).size, looked.length, 'a picture was paid for twice');
-  assert.ok(line.asked.some((q) => q.step === 'stretch' && q.times.length < 60), 'the line was not slow enough for this test');
+for (const [when, first, second] of [['on a line that became slow', Infinity, 20_000], ['on a slow line', 20_000, 20_000], ['on a line that became fast', 20_000, Infinity]])
+  test(`after the page was closed in the middle, what was under way is not paid for again ${when}`, async () => {
+    for (const step of ['stretch', 'look']) {
+      stored.clear();
+      Object.assign(line, { takes: 60, speed: first, asked: [], kept: new Map() });
+      const stop = new AbortController();
+      line.on = () => { if (line.asked.filter((q) => q.step === step).length === 6) stop.abort(); return null; };
+      const video = `closed ${when} ${step}.mp4|1`;
+      await assert.rejects(watch(paidFor(video, ['#e5484d', '#3b82f6']), { signal: stop.signal }));
+      line.on = () => null;
+      line.speed = second;
+      // Only what is stored on the device is left.
+      const paid = JSON.parse(stored.get('pitchlens-watched')).find((p) => p.key === video);
+      whole(await watch(paid));
+      const stretches = line.asked.filter((q) => q.step === 'stretch').flatMap((q) => q.times);
+      assert.equal(new Set(stretches).size, stretches.length, 'part of the match was paid for twice');
+      const looks = line.asked.filter((q) => q.step === 'look').map((q) => q.hint);
+      assert.equal(new Set(looks).size, looks.length, 'a look was paid for twice');
+    }
+  });
+
+test('a match on a line that becomes weak is finished also after the server has lost a question', async () => {
+  line.takes = 40;
+  let lost = null;
+  // Taken, and then never heard of again.
+  line.kept.has = (name) => Map.prototype.has.call(line.kept, name) && name !== lost;
+  line.on = () => {
+    if (lost === null && line.asked.length === 4) realTimeout(() => { lost = [...line.kept.keys()][3]; realTimeout(() => { lost = ''; line.speed = 9000; }, 40); }, 26);
+    return null;
+  };
+  const seen = await watch();
+  whole(seen);
+  assert.equal(lost, '');
+  assert.ok(line.late <= 5, `${line.late} uploads were given up`); // those that were out when it became weak
 });

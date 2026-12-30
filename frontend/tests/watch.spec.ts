@@ -223,6 +223,113 @@ test("what the AI cannot answer costs nothing more on the next visit, and does n
   await expect.poll(() => asked.length, { timeout: 30_000 }).toBeGreaterThan(before);
 });
 
+/** A goal at 1:00, and a kick-off at 3:20 it does not explain: what came before that is looked for. */
+const LATE = {
+  stretch: (from: number) => ({ events: [{ t: 60, kind: "goal", team: "B", note: "x" }, { t: 200, kind: "kick_off", team: "A", note: "x" }].filter((e) => e.t >= from && e.t < from + 150), ball: [] }),
+  look: () => ({ what: "goal", t: 60, team: "B", sure: true }),
+};
+
+for (const how of ["stopped", "refused again"])
+  test(`the last answer given while the rest is watched still brings the highlights, also when that is ${how}`, async ({ page }) => {
+    let letGo = () => {};
+    let gate = Promise.resolve();
+    await ai(page, LATE);
+    await page.route("**/api/watch?step=look*", async (route) => {
+      if (/name="hint"\r\n\r\n60 s/.test(route.request().postDataBuffer()!.toString("latin1"))) return route.fallback();
+      await gate;
+      await route.fulfill({ status: 503, json: { detail: "No credit left.", code: "off" } }).catch(() => {});
+    });
+    await start(page, undefined, LONG);
+    await expect(page.getByText("The AI has watched most of your match.")).toBeVisible({ timeout: 45_000 });
+    gate = new Promise((done) => { letGo = done; });
+    await page.getByRole("button", { name: "Watch the rest" }).click();
+    await expect(page.getByLabel("Watching")).toBeVisible();
+    await page.getByRole("region", { name: "Check the clips" }).getByRole("button", { name: "Nothing" }).click();
+    await expect(page.getByText("All checked. Your highlights with the score follow when the AI has finished.")).toBeVisible();
+    if (how === "stopped") await page.getByRole("button", { name: "Stop" }).click();
+    letGo();
+    await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
+  });
+
+test("whose kit is whose is asked once, also when the page is loaded again in the middle", async ({ page }) => {
+  let hang = true;
+  await ai(page, { stretch: { events: [{ t: 20, kind: "goal", team: "B", note: "x" }], ball: [] }, look: () => (hang ? new Promise(() => {}) : undefined) });
+  await start(page, async () => {
+    await unfold(page);
+    await page.getByLabel("Team 1").fill("Lions");
+  });
+  const kit = page.getByRole("region", { name: "Which kit" });
+  await kit.getByRole("button", { name: /Black/ }).click();
+  await expect(kit).toHaveCount(0);
+  hang = false;
+  await page.reload();
+  await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(kit).toHaveCount(0);
+  await expect(page.getByLabel("Team 1")).toHaveValue("Lions");
+  await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
+});
+
+test("what was put right in one tab is not undone by another", async ({ page, context }) => {
+  await context.addInitScript(() => localStorage.setItem("pitchlens-vision-access", "let-me-in"));
+  let finish = () => {};
+  const gate = new Promise<void>((done) => { finish = done; });
+  await ai(page, { stretch: async () => { await gate; return undefined; } });
+  await page.goto("/");
+  await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(page.getByLabel("Watching")).toBeVisible();
+  const other = await context.newPage();
+  const asked = await ai(other);
+  await other.goto("/");
+  await other.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(other.getByRole("alert").filter({ hasText: "Another tab" })).toBeVisible();
+  finish();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel(/Player for Goal at 0:20/).fill("Rita");
+  await page.waitForTimeout(300);
+  await page.close();
+  await other.getByRole("button", { name: "Watch the match for me" }).click();
+  await expect(other.getByLabel(/Player for Goal at 0:20/)).toHaveValue("Rita");
+  await expect(other.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  expect(asked).toHaveLength(0);
+});
+
+test("a second try that brings nothing new leaves the video as it is, and the page promises no score it cannot give", async ({ page }) => {
+  await ai(page, { ...LATE, fail: (step, _n, from) => (step === "look" && from > 100 ? { status: 503, code: "off", detail: "No credit left." } : null) });
+  await start(page, undefined, LONG);
+  await expect(page.getByText("The AI has watched most of your match.")).toBeVisible({ timeout: 45_000 });
+  await page.getByRole("button", { name: /^Make highlights/ }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByText("No credit left.").first()).toBeVisible();
+  await expect(page.getByLabel("Watching")).toHaveCount(0);
+  await expect(page.getByText(/from before your last changes/)).toHaveCount(0);
+});
+
+test("a video that cannot be made is not called on its way", async ({ page }) => {
+  await ai(page);
+  await page.addInitScript(() => { VideoEncoder.prototype.encode = () => { throw new Error("no"); }; });
+  await start(page);
+  await expect(page.getByRole("alert").filter({ hasText: "could not be made in this browser" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/is making your highlights|Making your highlights/)).toHaveCount(0);
+});
+
+test("minutes count from the kick-off also when only the second try saw it, unless it was cleared by hand", async ({ page }) => {
+  let broken = true;
+  await ai(page, {
+    stretch: (from: number) => ({ events: [{ t: 90, kind: "kick_off", team: "A", note: "x" }, { t: 330, kind: "goal", team: "B", note: "x" }].filter((e) => e.t >= from && e.t < from + 150), ball: [] }),
+    look: () => ({ what: "goal", t: 330, team: "B", sure: true }),
+    fail: (step, _n, from) => (broken && step === "stretch" && (from < 100 || from > 290) ? { status: 422, code: "" } : null),
+  });
+  await start(page, undefined, LONG);
+  await expect(page.getByRole("button", { name: "Watch the rest" }).or(page.getByRole("button", { name: "Watch the match for me" })).first()).toBeVisible({ timeout: 45_000 });
+  broken = false;
+  await page.getByRole("button", { name: /Watch the (rest|match for me)/ }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole("button", { name: /^Goal 5:30/ })).toContainText("5′");
+});
+
 test("a refused code asks again, and nothing more is sent", async ({ page }) => {
   const asked = await ai(page, { fail: () => ({ status: 401, code: "access" }) });
   await start(page);

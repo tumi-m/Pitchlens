@@ -323,6 +323,62 @@ test('two copies that begin in the same instant pay once', async () => {
   assert.equal(asked.length, 1);
 });
 
+test('a first mark that gets lost does not let another copy begin too', async () => {
+  let lost = 0;
+  cache.down = (method, _url, body) => method === 'POST' && body.includes('"by"') && lost++ === 0;
+  held = [];
+  const first = post();
+  await until(() => held.length);
+  const second = post({ at: copy()('app/api/watch/route.ts') });
+  const look = get(await nameOf(), { at: copy()('app/api/watch/route.ts') });
+  await new Promise((done) => setTimeout(done, 200));
+  assert.equal(asked.length, 1);
+  held.forEach((send) => send());
+  for (const { body } of await Promise.all([first, second, look])) assert.deepEqual(body, GOAL);
+});
+
+test('a mark that arrives late does not cover the answer for good', async () => {
+  held = [];
+  const first = post();
+  await until(() => held.length);
+  const place = await placeOf();
+  const [key, mark] = [...cache.kept].find(([k]) => k.includes(place));
+  held.forEach((send) => send());
+  await first;
+  await until(() => cache.kept.get(key).body.includes('"value"'));
+  cache.kept.set(key, mark);
+  await Promise.all(going.splice(0));
+  assert.deepEqual((await get(await nameOf(), { at: copy()('app/api/watch/route.ts') })).body, GOAL);
+  assert.equal(asked.length, 1);
+});
+
+test('whoever waits for another copy passes on that it failed, and leaves the next try to a request with time for it', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const place = await placeOf();
+  const real = cache.kept.get.bind(cache.kept);
+  const mark = (done) => ({ at: Date.now(), by: 'another copy', done });
+  /** What each look at the question's place finds, one after the other. */
+  const finds = async (...entries) => {
+    let n = 0;
+    cache.kept.get = (k) => {
+      if (!k.includes(place) || n >= entries.length) return real(k);
+      const entry = entries[n++]();
+      return entry && { body: JSON.stringify(entry), until: Infinity };
+    };
+    try {
+      return await post({ at: copy()('app/api/watch/route.ts') }).then((r) => [r.status, r.body.code]);
+    } finally {
+      delete cache.kept.get;
+    }
+  };
+  // The other copy had only just begun: the first look was too early to see it.
+  assert.deepEqual(await finds(() => null, () => mark(), () => mark(), () => mark({ failure: { status: 502, message: 'x', code: 'unusable', until: Date.now() + 60_000, paid: 1 } })), [502, 'unusable']);
+  // It is gone, and that took long to find out.
+  const last = mark();
+  assert.deepEqual(await finds(() => last, () => { t.mock.timers.setTime(Date.now() + 90_000); return last; }), [502, 'retry']);
+  assert.equal(asked.length, 0);
+});
+
 test('a failure in one copy does not hide what another one found', async () => {
   reply = answer(null, 'refusal');
   assert.equal((await post()).body.code, 'unusable');
@@ -390,6 +446,14 @@ test('a question that failed is asked again when the page sends it again, not wh
   reply = answer(GOAL);
   assert.equal((await post()).status, 200);
   assert.deepEqual((await get(name)).body, GOAL);
+});
+
+test('a question that failed while the phone was away is not called unknown: that would mean the server loses things', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  reply = { status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'x' } } };
+  await post();
+  t.mock.timers.setTime(Date.now() + 120_000);
+  assert.deepEqual(await get(await nameOf()).then((r) => [r.status, r.body.code]), [404, 'again']);
 });
 
 test('waiting is cut short, the work is not', async () => {

@@ -30,6 +30,8 @@ export type Watched = {
   unlooked?: { t: number; goal: boolean }[];
   /** The AI's own moments as it put them on the page, to tell what a person has changed since. */
   told?: Moment[];
+  /** Where it saw the match begin, to tell whether a person has changed that since. */
+  kickOff?: number;
 };
 
 const other = (side: Side) => (1 - side) as Side;
@@ -96,6 +98,17 @@ const restarted = (kickOffs: number[], a: number, b: number) => kickOffs.some((k
 /** Whether what was seen at `after` can be the celebration of the goal at `goal`. */
 const follows = (kickOffs: number[], goal: number, after: number, slack = 8) => goal > after - WALK_BACK && goal < after + slack && !restarted(kickOffs, goal, after);
 
+/**
+ * Goals the first watch reported and nobody has spoken of: the look at each told of another goal, one that a look of its
+ * own has seen too. They are signs of a goal like any other.
+ */
+export const passedOver = (verdicts: Verdict[], looks: Candidate[]): Verdict[] =>
+  looks.filter((c) => c.goal && !c.spread).flatMap((c): Verdict[] => {
+    const said = verdicts.find((v) => v.look === c.t && v.what === "goal" && (v.off ?? 0) > FAR);
+    const itsOwn = said && verdicts.some((v) => v !== said && v.what === "goal" && !rough(v) && !v.unseen && near(v.t, said.t, 8));
+    return itsOwn ? [{ what: "earlier_goal", t: c.t, team: c.team ?? said.team, sure: false }] : [];
+  });
+
 /** Whether a sign that there was a goal can come from this one. */
 const explains = (kickOffs: number[], goal: Verdict, sign: Verdict) =>
   follows(kickOffs, goal.t, sign.t) && (goal.team === sign.team || !sign.sure || goal.t > sign.t - CELEBRATED);
@@ -108,7 +121,9 @@ const explains = (kickOffs: number[], goal: Verdict, sign: Verdict) =>
 export function searches(verdicts: Verdict[], kickOffs: number[], start = 0): Candidate[] {
   const found = verdicts.filter((v) => v.what === "goal");
   const goals = found.map((v) => v.t);
-  const traces = verdicts.filter((v) => v.what === "earlier_goal" && v.t > 5 && !found.some((g) => explains(kickOffs, g, v)));
+  const traces = verdicts.filter((v) => v.what === "earlier_goal" && v.t > 5 &&
+    // Celebrations are rarely this long. It may be the next goal, with a kick-off nobody saw: looking costs less than missing it.
+    !found.some((g) => explains(kickOffs, g, v) && g.t >= v.t - CELEBRATED));
   const far = found.filter((v) => (v.off ?? 0) > FAR && !found.some((g) => !rough(g) && !g.unseen && near(g.t, v.t, GOALS_APART)));
   const kicks = [...kickOffs].sort((a, b) => a - b);
   const restarts = kicks.filter((k, i) => {
@@ -144,7 +159,9 @@ export function momentsFrom(verdicts: Verdict[], kickOffs: number[], id: () => s
       continue;
     }
     if (!g.sure && !g.unseen && kept.some((k) => k.sure && k.team === g.team && g.t > k.t && near(k.t, g.t, SAME_GOAL) && !restarted(kickOffs, k.t, g.t))) continue;
-    kept.push({ ...g, sure: g.sure && !apart.length && !denied(g) });
+    // Two so soon after each other, for the same team, with no restart seen: rather the same goal, celebrated. A person says.
+    const again = kept.some((k) => k.team === g.team && near(k.t, g.t, SAME_GOAL) && !restarted(kickOffs, k.t, g.t));
+    kept.push({ ...g, sure: g.sure && !apart.length && !again && !denied(g) });
   }
   // Nobody knows quite when these went in: the clip starts earlier, and there is no replay of the wrong seconds.
   for (const k of kept) if (k.unseen || (k.off ?? 0) > FAR) k.after = true;
@@ -208,11 +225,16 @@ export function merge(now: Moment[], told: Moment[], found: Moment[], kickOffs: 
   const mine = theirs
     .map((m) => {
       // A person said "goal" to its celebration, and here is the goal itself, the last one before it: one goal, at the right time.
-      const itself = m.after && m.kind === "goal" && fresh.filter((f) => isGoal(f) && !f.after && !shown(f) && follows(kickOffs, f.t, m.t)).sort((a, b) => b.t - a.t)[0];
+      const itself = m.after && m.kind === "goal" && fresh.filter((f) => isGoal(f) && (!f.after || f.kind === "goal") && !shown(f) && follows(kickOffs, f.t, m.t)).sort((a, b) => b.t - a.t)[0];
       if (!itself) return m;
       fresh = fresh.filter((f) => f !== itself);
-      return { ...m, t: itself.t, after: undefined };
+      return { ...m, t: itself.t, after: itself.after };
     });
+  /** What comes back just as it was is the same moment: nothing has changed for a video that shows it. */
+  const as = (f: Moment): Moment => {
+    const was = now.find((m) => !theirs.includes(m) && m.kind === f.kind && m.side === f.side && m.t === f.t && !m.after === !f.after);
+    return was ? { ...f, id: was.id } : f;
+  };
   const said = (f: Moment, ...kinds: Moment["kind"][]) => mine.some((m) => kinds.includes(m.kind) && m.t >= f.t - 5 && m.t <= f.t + TAPPED_AFTER);
   const weight = (f: Moment) => (isGoal(f) ? 0 : f.kind === "save" ? 1 : 2);
   const placed = fresh
@@ -223,6 +245,7 @@ export function merge(now: Moment[], told: Moment[], found: Moment[], kickOffs: 
     // Should there ever be too many, a shot goes first and a goal last.
     .sort((a, b) => weight(a) - weight(b) || a.t - b.t)
     .slice(0, Math.max(0, most - mine.length))
+    .map(as)
     .sort((a, b) => a.t - b.t);
   return { moments: [...mine, ...placed], told: [...settled, ...placed] };
 }

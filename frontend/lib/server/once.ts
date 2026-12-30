@@ -61,11 +61,12 @@ const read = (name: string) => bounded(() => cache().get(name)) as Promise<Entry
 const write = (name: string, entry: Entry, seconds: number) => bounded(() => cache().set(name, entry, { ttl: Math.max(1, Math.round(seconds)), name: "" }));
 const isValue = (done: Done | undefined): done is { value: unknown } => !!done && "value" in done;
 
-/** What the copies know of this name, once nobody is at it any more: null if nothing. "working" if that takes longer than until `end`. */
-async function shared(name: string, end = Infinity): Promise<Entry | "working" | null> {
+/** What the copies know of this name, once nobody is at it any more: null if nothing. "working" if that takes longer than until `end`. `met`: somebody is at it. */
+async function shared(name: string, end = Infinity, met = () => {}): Promise<Entry | "working" | null> {
   let there = await read(name);
   for (const ms of [200, 400]) if (!there) there = await pause(ms).then(() => read(name));
   while (there && !there.done) {
+    met();
     // Only silence means that the copy is gone, not a single look that found nothing.
     if (Date.now() - there.at >= SILENT) return null;
     if (Date.now() + LOOK_AGAIN > end) return "working";
@@ -98,16 +99,20 @@ export function once<T>(name: string, work: () => Promise<T>, { keep, keepFailur
   const run = async () => {
     const first = await read(name);
     let joined = !!first && !first.done;
-    let there = first?.done ? first : await shared(name);
+    let there = first?.done ? first : await shared(name, Infinity, () => { joined = true; });
     let last = known?.failed;
     for (;;) {
       if (there === "working") throw new Error("never without an end");
       if (isValue(there?.done)) return there.done.value;
       if (there?.done && there.done.failure.paid >= (last?.paid ?? 0)) last = there.done.failure;
       if (last && (settled(last) || (joined && there?.done))) return outcome({ failure: last });
-      await write(name, { at: Date.now(), by: COPY }, SILENT / 1000);
-      await pause(SETTLE);
-      const now = await read(name);
+      let now: Entry | null = null;
+      // A mark that got lost would let another copy begin too.
+      for (let i = 0; i < 3 && !now; i++) {
+        await write(name, { at: Date.now(), by: COPY }, SILENT / 1000);
+        await pause(SETTLE);
+        now = await read(name);
+      }
       if (!now || now.by === COPY) break;
       // Another copy began in the same instant, and spoke last: it does the work.
       joined = true;
@@ -129,10 +134,12 @@ export function once<T>(name: string, work: () => Promise<T>, { keep, keepFailur
       mine.until = Date.now() + keep * 1000;
       // Whoever waits here gets it now. That the other copies have it too is made sure of behind their back.
       mine.kept = said.then(async () => {
-        for (const ms of [0, 300, 1000, 3000]) {
+        // A write the cache was too slow for may still arrive, and cover the answer: only one that is there seconds later stays.
+        for (const ms of [0, 3000, 1000, 3000]) {
           await pause(ms);
+          found = undefined;
           await say({ at: Date.now(), by: COPY, done: { value } }, keep);
-          if (found || isValue((await read(name))?.done)) return;
+          if (found && ms) return;
         }
         console.error("cache: an answer that was paid for could not be shared");
       });
@@ -165,8 +172,11 @@ export async function finished(name: string) {
   await mine?.kept;
 }
 
-/** What came of the work under this name, waiting for it for up to `ms`: "working" if that was not enough, null if nobody has begun it. */
-export async function look(name: string, ms: number): Promise<{ value: unknown } | "working" | null> {
+/**
+ * What came of the work under this name, waiting for it for up to `ms`: "working" if that was not enough, null if nobody
+ * has begun it, "failed" if that was a while ago and says nothing about another try.
+ */
+export async function look(name: string, ms: number): Promise<{ value: unknown } | "working" | "failed" | null> {
   const end = Date.now() + ms;
   const known = here.get(name);
   if (known && !known.failed && Date.now() < (known.until ?? Infinity)) return within(known.result, ms);
@@ -174,7 +184,8 @@ export async function look(name: string, ms: number): Promise<{ value: unknown }
   const there = await shared(name, end);
   if (there === "working") return there;
   const done = there?.done ?? (known?.failed && { failure: known.failed });
-  if (!done || (!isValue(done) && Date.now() >= done.failure.until)) return null;
+  if (!done) return null;
+  if (!isValue(done) && Date.now() >= done.failure.until) return "failed";
   return { value: outcome(done) };
 }
 

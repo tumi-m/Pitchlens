@@ -65,10 +65,11 @@ function takeOne() {
 const keptAs = (name: string) => `answer-${ASKED_LIKE_THIS}-${name}`;
 
 /** Waits for the answer and turns it into a response. */
-async function reply(answer: Promise<{ value: unknown } | "working" | null>) {
+async function reply(answer: Promise<{ value: unknown } | "working" | "failed" | null>) {
   try {
     const got = await answer;
     if (!got) return refuse(404, "This question has not been asked.", "unknown");
+    if (got === "failed") return refuse(404, "This question was not answered. Send it again.", "again");
     if (got === "working") return Response.json({ working: true }, { status: 202, headers });
     return Response.json(got.value, { headers });
   } catch (e) {
@@ -134,7 +135,8 @@ export async function POST(request: NextRequest) {
     async () => {
       // The host ends all work after `maxDuration`. An answer that comes later would be paid for and lost.
       const left = began + HOLD - Date.now();
-      if (left < 60_000) throw new NoAnswer(502, "The AI could not be reached.", "retry");
+      // After a long wait for another copy that then failed, the next request has more of it.
+      if (left < 60_000 || Date.now() - arrived > 60_000) throw new NoAnswer(502, "The AI could not be reached.", "retry");
       const one = takeOne();
       if (!one) {
         const minutes = 60 - new Date().getUTCMinutes();
