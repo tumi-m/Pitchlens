@@ -476,9 +476,9 @@ test("a watched match is kept under Your matches", async ({ page }) => {
   await start(page);
   await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
   await page.goto("/dashboard");
-  const kept = page.getByRole("region", { name: "Watched by AI" });
+  const kept = page.getByRole("region", { name: "Scores and stats" });
   await expect(kept).toContainText(/Yellow0Black1/);
   await expect(kept).not.toContainText("Not finished");
-  await kept.getByText("Stats").click();
+  await kept.getByText("Stats", { exact: true }).click();
   await expect(kept).toContainText("0Shots1");
 });

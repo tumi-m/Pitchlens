@@ -4,7 +4,7 @@ import { ChevronDown, Download, Film, Flag, Loader2, Pause, Play, Share2 } from 
 import { ACCESS_CODE_CHARACTERS, cleanAccessCode, clockTime, setVisionAccessCode, sizeLabel, visionAccessCode } from "@/lib/review/vision";
 import { ReelError, cutReel, measureSeconds, takesExtras, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
 import {
-  CLIP_AFTER, CLIP_BEFORE, CLIP_BEFORE_AFTERMATH, DEFAULT_COLOURS, KINDS, KIT_COLOURS, MAX_MOMENTS, byTime, clipsFor, finalScore, hasSide, kindLabel, loadReel, reelFileName, reelKey, reelSeconds,
+  CLIP_AFTER, CLIP_BEFORE, CLIP_BEFORE_AFTERMATH, DEFAULT_COLOURS, DEFAULT_TEAMS, KINDS, KIT_COLOURS, MAX_MOMENTS, NEW_MATCH, byTime, clipsFor, finalScore, hasSide, kindLabel, loadReel, reelFileName, reelKey, reelSeconds,
   reelSummary, saveReel, scoreKnown, shareSeconds,
   type Moment, type MomentKind, type ReelMatch, type Side,
 } from "@/lib/reel/reel";
@@ -25,7 +25,6 @@ import { Scrubber } from "./Scrubber";
 const SPEEDS = [1, 2, 4];
 /** The original-quality reel is built in memory: past this a phone runs out. */
 const MAX_ORIGINAL_BYTES = 400 * 1024 * 1024;
-const DEFAULT_TEAMS: [string, string] = ["Home", "Away"];
 const kitName = (hex: string) => KIT_COLOURS.find((k) => k.hex === hex)?.name ?? "";
 const spans = (missed: [number, number][]) => missed.map(([from, to]) => `${clockTime(from)}–${clockTime(to)}`).join(", ");
 const TAG_KEYS: Record<string, MomentKind> = { g: "goal", c: "chance", s: "save", k: "highlight" };
@@ -44,10 +43,16 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
   const loud = useRef<Promise<number[]>>(Promise.resolve([]));
   const watching = useRef<AbortController | null>(null);
   const [canWatch, setCanWatch] = useState<boolean | null>(null);
+  const can = canWatch ?? ai;
   /** The setting the site's owner still has to add before the AI can watch. */
   const [needs, setNeeds] = useState<string | null>(null);
   /** The site did not say whether its AI can watch: the free way works meanwhile, but not without a word. */
   const [unreached, setUnreached] = useState(false);
+  /** Team names, the score and the list stay away until there is something in them, then for as long as this video is open. */
+  const [used, setUsed] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  /** What keeps the AI from answering on this site, such as an account without credit. */
+  const [trouble, setTrouble] = useState("");
   const [watch, setWatch] = useState<{ done: number; doing: string } | null>(null);
   const [watched, setWatched] = useState<Watched | undefined>();
   const [code, setCode] = useState("");
@@ -112,11 +117,14 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     let timer: ReturnType<typeof setTimeout>;
     let tries = 0;
     let answered = false;
+    let turn = 0;
     const stop = () => { window.removeEventListener("online", check); window.removeEventListener("focus", check); };
     const check = async () => {
       clearTimeout(timer);
-      const said = await fetch("/api/watch").then((r) => (r.ok ? r.json() : null)).catch(() => null);
-      if (!here) return;
+      const mine = ++turn;
+      // A phone's connection can die without a word.
+      const said = await fetch("/api/watch", { signal: AbortSignal.timeout(8000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (!here || mine !== turn) return;
       if (typeof said?.available === "boolean") {
         answered = true;
         // Its owner may be switching it on in another tab.
@@ -127,9 +135,9 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
         return;
       }
       if (answered) return;
-      // A weak signal is not a "no". The free way starts meanwhile, and the question is asked again.
+      // A weak signal is not a "no": the question is asked again. A site built without the AI goes on with the free way.
       if (++tries === 2) {
-        setCanWatch((now) => now ?? false);
+        if (!ai) setCanWatch((now) => now ?? false);
         setUnreached(true);
       }
       if (tries < 8) timer = setTimeout(check, 2000 * tries);
@@ -140,7 +148,16 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     window.addEventListener("focus", check);
     void check();
     return () => { here = false; clearTimeout(timer); stop(); };
-  }, []);
+  }, [ai]);
+  // Better known now than after choosing a video.
+  useEffect(() => {
+    if (!canWatch) return;
+    let here = true;
+    fetch("/api/watch/test").then((r) => r.json()).then((said) => { if (here && said.works === false && said.detail) setTrouble(said.detail); }).catch(() => {});
+    return () => { here = false; };
+  }, [canWatch]);
+  const full = used || !can || toolsOpen || !!watch || !!watched || heard !== null || moments.length > 0;
+  useEffect(() => { if (file && full) setUsed(true); }, [file, full]);
   // A phone that goes to sleep stops cutting pictures and making the video.
   const busy = watch !== null || makeNext || progress !== null;
   useEffect(() => (busy ? holdWakeLock() : undefined), [busy]);
@@ -148,8 +165,8 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     if (file) setSaved(saveReel(reelKey(file), { teams, colours, moments, kickOff, watched }));
   }, [file, teams, colours, moments, kickOff, watched]);
 
-  function choose(next: File | undefined) {
-    if (!next) return;
+  /** Another video, or none: back to the start. */
+  function choose(next: File | null) {
     building.current?.abort();
     listening.current?.abort();
     watching.current?.abort();
@@ -162,9 +179,11 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     held.current = null;
     setHeard(null);
     stopAt.current = null;
-    const earlier = loadReel(reelKey(next));
+    const earlier = next && loadReel(reelKey(next));
     setFile(next);
-    setUrl(URL.createObjectURL(next));
+    setUrl(next ? URL.createObjectURL(next) : "");
+    setUsed(false);
+    setToolsOpen(!can && !earlier?.watched);
     setDuration(0);
     setNow(0);
     setPlaying(false); // changing the video stops it without a pause event
@@ -179,6 +198,18 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     setError(null);
     setStatus(earlier?.moments.length ? `Your ${earlier.moments.length} tagged moments are back.` : "");
   }
+
+  // The menu's link to this page would change nothing while a match is open.
+  useEffect(() => {
+    const again = () => {
+      if (!file) return;
+      if ((watching.current || building.current) && !confirm("Stop working on this match? What the AI has seen so far is kept.")) return;
+      choose(null);
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener(NEW_MATCH, again);
+    return () => window.removeEventListener(NEW_MATCH, again);
+  });
 
   const seek = useCallback((t: number) => {
     const el = player.current;
@@ -502,7 +533,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
         className="sr-only"
         aria-label="Match video"
         onChange={(e) => {
-          choose(e.target.files?.[0]);
+          if (e.target.files?.[0]) choose(e.target.files[0]);
           e.target.value = "";
           e.target.blur();
         }}
@@ -511,30 +542,33 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
   );
 
   // Said wherever the person is: without it, the page would look like tagging by hand is all it can do.
-  const noAnswer = unreached && (
+  const noAnswer = unreached ? (
     <div role="alert" className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 space-y-3 text-sm text-amber-100">
       <p>This page could not reach the AI, so it cannot watch the match for you yet. Load the page again{file && " and choose the video again"}.</p>
       <button className="pitch-button-secondary min-h-11" onClick={() => location.reload()}>Load again</button>
     </div>
+  ) : trouble && !error && (
+    <p role="alert" className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 text-sm text-amber-100">
+      The AI cannot watch matches on this site right now. {trouble}
+    </p>
   );
 
   if (!file) {
-    const watches = canWatch ?? ai;
     return (
       <div className="max-w-6xl mx-auto pt-8 lg:pt-20">
         <div className="grid lg:grid-cols-[1.15fr_1fr] gap-12 lg:gap-16 items-center">
           <div className="space-y-6 min-w-0">
             <h1 className="text-4xl sm:text-6xl font-bold leading-[1.08] tracking-tight text-balance">
-              {watches ? "AI watches your match for you" : "Turn your match video into highlights"}
+              {can ? "AI watches your match for you" : "Turn your match video into highlights"}
             </h1>
             <p className="text-lg text-pitch-muted leading-relaxed max-w-lg">
-              {watches
+              {can
                 ? "Choose the video. AI watches the match, counts the goals, shots and possession, and makes one short highlights video for the team chat."
                 : "Pitchlens finds the loud moments for you. Say which were goals and get one short video with the score on screen, ready for the team chat."}
             </p>
             {picker("Choose match video", "pitch-button-primary w-full sm:w-auto py-4 px-10 text-lg")}
             <p className="text-sm text-pitch-muted max-w-lg">
-              {watches
+              {can
                 ? "Any length. The video stays on this device; the AI gets small pictures from it, and only when you ask."
                 : "Free, any length. The video stays on this device: nothing is uploaded, so it uses no data."}
             </p>
@@ -546,7 +580,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
               </p>
             )}
           </div>
-          {watches && <ExampleResult />}
+          {can && <ExampleResult />}
         </div>
         {children}
       </div>
@@ -604,85 +638,61 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
       </div>
     </>
   );
-  // Before the AI has watched there is one thing to do. The rest would look like work.
-  const simple = !!canWatch && !watch && !watched && !whose && !moments.length && progress === null && !reel;
-  const board = (
-    <Scoreboard
-      teams={teams}
-      names={names}
-      colours={colours}
-      score={score}
-      ticks={ticks}
-      onName={(s, name) => setTeams((t) => swap(t, s, name))}
-      onColour={(s, hex) => setColours((c) => swap(c, s, hex))}
-    />
-  );
-  /** Beside the video on a wide screen, so the one thing to do is in sight. */
-  const before = !!canWatch && !watch && !watched && !whose;
-  const offer = (
-    <>
-      {!watch && !whose && (watched ? partial : canWatch) && (
-        <form className="rounded-xl bg-white/5 p-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void watchForMe(); }}>
-          {missed.length > 0 ? (
-            <p>The AI has not seen <span className="font-semibold tabular-nums">{spans(missed)}</span> yet, so the score may miss goals.</p>
-          ) : unlooked > 0 && (
-            <p>The AI still has to look closely at {unlooked === 1 ? "one moment" : `${unlooked} moments`}, so the numbers may change.</p>
-          )}
-          {unread.length > 0 && (
-            <p>
-              The video cannot be read at <span className="font-semibold tabular-nums">{spans(unread)}</span>. If there was a goal, add it
-              yourself, or choose a complete copy of the file.
-            </p>
-          )}
-          {canWatch && askCode && (!watched || more) && (
-            <label className="block text-sm">
-              Access code from the Pitchlens owner
-              <input type="password" autoComplete="off" className="pitch-input w-full mt-2" value={code} onChange={(e) => setCode(e.target.value)} />
-            </label>
-          )}
-          {canWatch && (!watched || more) && (
-            <button className="pitch-button-primary w-full py-4 text-base" disabled={!duration}>
-              {watched ? "Watch the rest" : "Watch the match for me"}
-            </button>
-          )}
-          {watched ? (
-            <button
-              type="button"
-              className={`${canWatch && more ? "pitch-button-ghost" : "pitch-button-primary"} w-full min-h-11`}
-              onClick={() => {
-                setWatched({ ...watched, missed: [], unread: [], unlooked: [] });
-                setMakeNext(moments.length > 0);
-              }}
-            >
-              The score is right as it is
-            </button>
-          ) : (
-            <p className="text-sm text-pitch-muted">
-              AI finds the goals, shots, saves and possession, then makes your highlights. It sends about {megabytesToSend(duration)} MB of
-              small pictures to Anthropic&apos;s AI; the video stays here. Only use footage you may share.
-            </p>
-          )}
-        </form>
+  const offer = !watch && !whose && (watched ? partial : can) && (
+    <form className="rounded-xl bg-white/5 p-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void watchForMe(); }}>
+      {missed.length > 0 ? (
+        <p>The AI has not seen <span className="font-semibold tabular-nums">{spans(missed)}</span> yet, so the score may miss goals.</p>
+      ) : unlooked > 0 && (
+        <p>The AI still has to look closely at {unlooked === 1 ? "one moment" : `${unlooked} moments`}, so the numbers may change.</p>
       )}
-      {canWatch && !watch && !whose && heard === null && !moments.length && (
-        <button className="pitch-button-ghost w-full min-h-11" disabled={!duration} onClick={() => void listen(file, duration)}>
-          {watched ? "Find the loud moments instead" : "Only find the loud moments, without sending anything"}
+      {unread.length > 0 && (
+        <p>
+          The video cannot be read at <span className="font-semibold tabular-nums">{spans(unread)}</span>. If there was a goal, add it
+          yourself, or choose a complete copy of the file.
+        </p>
+      )}
+      {can && askCode && (!watched || more) && (
+        <label className="block text-sm">
+          Access code from the Pitchlens owner
+          <input type="password" autoComplete="off" className="pitch-input w-full mt-2" value={code} onChange={(e) => setCode(e.target.value)} />
+        </label>
+      )}
+      {can && (!watched || more) && (
+        <button className="pitch-button-primary w-full py-4 text-base" disabled={!duration}>
+          {watched ? "Watch the rest" : "Watch the match for me"}
         </button>
       )}
-    </>
+      {watched ? (
+        <button
+          type="button"
+          className={`${can && more ? "pitch-button-ghost" : "pitch-button-primary"} w-full min-h-11`}
+          onClick={() => {
+            setWatched({ ...watched, missed: [], unread: [], unlooked: [] });
+            setMakeNext(moments.length > 0);
+          }}
+        >
+          The score is right as it is
+        </button>
+      ) : (
+        <p className="text-sm text-pitch-muted">
+          AI finds the goals, shots, saves and possession, then makes your highlights. It sends about {megabytesToSend(duration)} MB of
+          small pictures to Anthropic&apos;s AI; the video stays here. Only use footage you may share.
+        </p>
+      )}
+    </form>
   );
-  const toolbox = canWatch || watch || watched || whose ? (
-    <details ref={tools} className="group border-y border-white/10">
-      <summary className="flex items-center justify-between min-h-12 cursor-pointer text-sm font-medium list-none [&::-webkit-details-marker]:hidden">
-        {simple ? "Name the teams or add a moment yourself" : "Add a moment yourself"} <ChevronDown size={18} className="text-pitch-muted transition-transform group-open:rotate-180" />
+  // Without the AI, tagging is what the page is for: open, with nothing to fold it away.
+  const folds = can || !!watched || !toolsOpen;
+  const toolbox = (
+    <details ref={tools} open={toolsOpen} onToggle={(e) => setToolsOpen(e.currentTarget.open)} className={folds ? "group border-y border-white/10" : ""}>
+      <summary className={folds ? "flex items-center justify-between min-h-12 cursor-pointer text-sm font-medium list-none [&::-webkit-details-marker]:hidden" : "hidden"}>
+        {watch || watched ? "Add a moment yourself" : "Name the teams or add a moment yourself"} <ChevronDown size={18} className="text-pitch-muted transition-transform group-open:rotate-180" />
       </summary>
-      <div className="space-y-3 pb-4">{simple && board}{tagging}</div>
+      <div className={folds ? "space-y-3 pb-4" : "space-y-3"}>
+        {!folds && toCheck.length > 0 && <p className="text-sm text-pitch-muted border-t border-white/10 pt-3">Something missing? Tag it yourself:</p>}
+        {tagging}
+      </div>
     </details>
-  ) : (
-    <>
-      {toCheck.length > 0 && <p className="text-sm text-pitch-muted border-t border-white/10 pt-3">Something missing? Tag it yourself:</p>}
-      {tagging}
-    </>
   );
   const making = progress !== null && (
     <div className="space-y-3">
@@ -712,15 +722,16 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
 
   return (
     <div
-      className="max-w-6xl mx-auto grid lg:grid-cols-[minmax(0,1fr)_380px] gap-6 pt-2"
+      className="max-w-6xl mx-auto grid grid-cols-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_380px] lg:grid-rows-[auto_1fr] gap-6 pt-2"
       onClick={(e) => {
         // A button keeps the focus after a mouse click, and Space would press it again instead of playing.
         const on = document.activeElement;
         if (e.detail && on instanceof HTMLElement && on.matches("button, summary, [type=checkbox]")) on.blur();
       }}
     >
-      <section className="space-y-3 min-w-0">
-        <div className="sticky top-16 z-10 -mx-4 sm:mx-0 bg-pitch-black sm:rounded-2xl overflow-hidden">
+      {/* On a phone the video stays in sight above what it is about; on a wide screen, beside it. */}
+      <section className="space-y-3 min-w-0 lg:contents">
+        <div className="sticky top-16 z-10 -mx-4 sm:mx-0 bg-pitch-black sm:rounded-2xl overflow-hidden lg:self-start lg:row-span-2">
           <video
             ref={player}
             src={url}
@@ -762,64 +773,78 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
               </button>
               <span className="ml-auto text-sm tabular-nums text-pitch-muted">{clockTime(now)} / {clockTime(duration)}</span>
             </div>
+            <p className="hidden lg:block pt-1 text-xs text-pitch-muted">
+              Keys: Space plays, ← → skip{toolsOpen && ", 1 2 pick the team, G goal, C chance, S save, K skill"}
+            </p>
           </div>
         </div>
 
-        {noAnswer}
-        {alert("video")}
-        {whose && <KitQuestion team={names[asked]} kits={whose.kits} colours={whose.colours} onAnswer={answerKit} />}
-        {watch && (
-          <div className="rounded-xl bg-white/5 p-4 space-y-3">
-            <div className="flex items-baseline justify-between gap-4">
-              <p className="flex items-center gap-2 font-semibold"><Loader2 size={16} className="animate-spin" /> {watch.doing}…</p>
-              <span className="text-3xl font-bold tabular-nums">{Math.floor(watch.done * 100)}%</span>
+        <div className="space-y-3 min-w-0">
+          {(!watched || more) && noAnswer}
+          {alert("video")}
+          {whose && <KitQuestion team={names[asked]} kits={whose.kits} colours={whose.colours} onAnswer={answerKit} />}
+          {watch && (
+            <div className="rounded-xl bg-white/5 p-4 space-y-3">
+              <div className="flex items-baseline justify-between gap-4">
+                <p className="flex items-center gap-2 font-semibold"><Loader2 size={16} className="animate-spin" /> {watch.doing}…</p>
+                <span className="text-3xl font-bold tabular-nums">{Math.floor(watch.done * 100)}%</span>
+              </div>
+              <progress className="w-full accent-green-500" value={watch.done} max={1} aria-label="Watching" />
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm text-pitch-muted">Keep this page open. The highlights follow by themselves.</p>
+                <button className="pitch-button-ghost min-h-11 px-3 text-sm" onClick={() => { watching.current?.abort(); watching.current = null; setWatch(null); setWhose(null); }}>Stop</button>
+              </div>
             </div>
-            <progress className="w-full accent-green-500" value={watch.done} max={1} aria-label="Watching" />
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-sm text-pitch-muted">Keep this page open. The highlights follow by themselves.</p>
-              <button className="pitch-button-ghost min-h-11 px-3 text-sm" onClick={() => { watching.current?.abort(); watching.current = null; setWatch(null); setWhose(null); }}>Stop</button>
+          )}
+          {offer}
+          {heard !== null && (
+            <div className="rounded-xl bg-white/5 p-4 space-y-3">
+              <p className="flex items-center gap-2 font-semibold"><Loader2 size={16} className="animate-spin" /> Listening for the big moments… {Math.floor(heard * 100)}%</p>
+              <progress className="w-full accent-green-500" value={heard} max={1} aria-label="Listening" />
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-sm text-pitch-muted">Shouting and cheering, found on this device.</p>
+                <button className="pitch-button-ghost min-h-11 px-3 text-sm" onClick={() => { listening.current?.abort(); setHeard(null); }}>Stop</button>
+              </div>
             </div>
-          </div>
-        )}
-        {!before && offer}
-        {heard !== null && (
-          <div className="rounded-xl bg-white/5 p-4 space-y-3">
-            <p className="flex items-center gap-2 font-semibold"><Loader2 size={16} className="animate-spin" /> Listening for the big moments… {Math.floor(heard * 100)}%</p>
-            <progress className="w-full accent-green-500" value={heard} max={1} aria-label="Listening" />
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-sm text-pitch-muted">Shouting and cheering, found on this device.</p>
-              <button className="pitch-button-ghost min-h-11 px-3 text-sm" onClick={() => { listening.current?.abort(); setHeard(null); }}>Stop</button>
-            </div>
-          </div>
-        )}
-        {toCheck.length > 0 && (
-          <Checker
-            moment={toCheck[0]}
-            left={toCheck.length}
-            teams={names}
-            colours={colours}
-            onAnswer={(kind, to) => answer(toCheck[0], kind, to)}
-            onAgain={() => show(toCheck[0])}
-          />
-        )}
-        {!before && toolbox}
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          )}
+          {toCheck.length > 0 && (
+            <Checker
+              moment={toCheck[0]}
+              left={toCheck.length}
+              teams={names}
+              colours={colours}
+              onAnswer={(kind, to) => answer(toCheck[0], kind, to)}
+              onAgain={() => show(toCheck[0])}
+            />
+          )}
+          {toolbox}
           <p role="status" className="text-sm text-pitch-green min-h-5">{status}</p>
-          <p className="hidden lg:block text-xs text-pitch-muted">
-            Keys: Space plays, ← → skip{!canWatch && !watch && !watched && ", 1 2 pick the team, G goal, C chance, S save, K skill"}
-          </p>
+          {can && !watch && !whose && heard === null && !moments.length && (
+            <button className="pitch-button-ghost w-full min-h-11" disabled={!duration} onClick={() => void listen(file, duration)}>
+              {watched ? "Find the loud moments instead" : "Only find the loud moments, without sending anything"}
+            </button>
+          )}
         </div>
       </section>
 
       <aside className="space-y-5 min-w-0">
-        {before && <div className="space-y-3">{offer}{toolbox}</div>}
         {/* After the AI has watched, what it made comes first. */}
         {watched && (progress !== null ? !below && making : ready)}
-        {!simple && board}
+        {full && (
+          <Scoreboard
+            teams={teams}
+            names={names}
+            colours={colours}
+            score={score}
+            ticks={ticks}
+            onName={(s, name) => setTeams((t) => swap(t, s, name))}
+            onColour={(s, hex) => setColours((c) => swap(c, s, hex))}
+          />
+        )}
 
         {watched && <MatchStats watched={watched} moments={ordered} teams={names} colours={colours} />}
 
-        {simple ? null : ordered.length === 0 ? (
+        {ordered.length === 0 ? toolsOpen && !watch && (
           <p className="text-sm text-pitch-muted">
             To tag a moment yourself, pick the team, then tap Goal, Chance, Save or Skill just after it happens. Each clip starts {CLIP_BEFORE} seconds before your tap.
           </p>
@@ -836,7 +861,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
         )}
         {!saved && <p className="text-xs text-amber-200">This browser will not save your tags. Finish before closing the page.</p>}
 
-        {simple ? null : progress !== null ? (!watched || below) && making : (
+        {progress !== null ? (!watched || below) && making : (clips.length > 0 || (toolsOpen && !watch)) && (
           <div className="space-y-3">
             <button className={`${reel && !outdated ? "pitch-button-secondary" : "pitch-button-primary"} w-full min-h-12 text-base`} disabled={!clips.length} onClick={() => void build("share", !!watched)}>
               <Film size={18} /> {reel ? "Make highlights again" : "Make highlights"}{clips.length > 0 && ` (${clockTime(shareSeconds(clips, { replays, extras, partial }))})`}

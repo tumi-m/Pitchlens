@@ -5,6 +5,8 @@ const http = require('node:http');
 const path = require('node:path');
 const ts = require('typescript');
 
+/** Like the real one: a result is kept, a failure is not. */
+const unstable_cache = (work) => { let kept; return async () => (kept ??= { value: await work() }).value; };
 /** Loads the real route, the real SDK and the real answer shapes; only the AI's own server is a stand-in. */
 function load(file) {
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
@@ -12,7 +14,7 @@ function load(file) {
   }).outputText;
   const exports = {};
   new Function('exports', 'require', code)(exports, (name) =>
-    name.startsWith('@/') ? load(`${name.slice(2)}.ts`) : name === 'next/server' ? {} : require(name));
+    name.startsWith('@/') ? load(`${name.slice(2)}.ts`) : name === 'next/server' ? {} : name === 'next/cache' ? { unstable_cache } : require(name));
   return exports;
 }
 const route = load('app/api/watch/route.ts');
@@ -32,7 +34,8 @@ before(async () => {
     let body = '';
     req.on('data', (d) => (body += d)).on('end', () => {
       asked.push(JSON.parse(body));
-      res.writeHead(reply.status, { 'content-type': 'application/json', ...reply.headers }).end(JSON.stringify(reply.body));
+      const said = typeof reply === 'function' ? reply(asked.at(-1)) : reply;
+      res.writeHead(said.status, { 'content-type': 'application/json', ...said.headers }).end(JSON.stringify(said.body));
     });
   });
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -162,4 +165,56 @@ test('a key pasted with a line break still works, and a pause the AI asks for is
   assert.equal((await post()).body.wait, 37);
   // The page waits, not the server: a long pause would outlast it and hide the reason.
   assert.equal(asked.length, 1);
+});
+
+const KITS = { football: true, a: { kit: 'yellow', colour: 'Yellow' }, b: { kit: 'black', colour: 'Black' } };
+/** Answers each kind of question in its own form, told apart by the form it asks for. */
+const byStep = (change = {}) => (q) => {
+  const props = q.output_config.format.schema.properties;
+  const step = props.football ? 'kits' : props.events ? 'stretch' : 'look';
+  return change[step] ?? answer({ kits: KITS, stretch: { events: [], ball: [] }, look: GOAL }[step]);
+};
+const refusal = (status, type, message) => ({ status, body: { type: 'error', error: { type, message } } });
+/** A fresh copy of the site's test, which remembers nothing. */
+async function tester() {
+  const site = load('app/api/watch/test/route.ts');
+  return async () => (await site.GET()).json();
+}
+
+test('the site can say without a code that its AI answers, and pays for that once', async () => {
+  reply = byStep();
+  const ask = await tester();
+  const [first] = await Promise.all([ask(), ask()]);
+  assert.equal(first.works, true);
+  assert.deepEqual(first.saw, ['Black', 'Yellow']);
+  await ask();
+  assert.equal(asked.length, 3);
+  assert.doesNotMatch(JSON.stringify(first), /fixture/);
+});
+
+test('a refused account is named, without its key, and a busy AI is not called broken', async () => {
+  reply = refusal(401, 'authentication_error', 'invalid x-api-key fixture-key');
+  let said = await (await tester())();
+  assert.equal(said.works, false);
+  assert.match(said.detail, /key was not accepted/);
+  assert.doesNotMatch(JSON.stringify(said), /fixture-key/);
+  reply = refusal(529, 'overloaded_error', 'Overloaded');
+  said = await (await tester())();
+  assert.equal(said.works, null);
+});
+
+test('a test that was partly paid for is not repeated every minute', async (t) => {
+  reply = byStep({ look: refusal(400, 'invalid_request_error', 'output_config.format.schema: not supported') });
+  const ask = await tester();
+  assert.equal((await ask()).works, false);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 120_000 });
+  const again = await ask();
+  assert.equal(again.said.includes('not supported'), true);
+  assert.equal(asked.length, 3);
+});
+
+test('switched off, the test asks nothing', async () => {
+  delete process.env.ANTHROPIC_API_KEY;
+  assert.deepEqual(await (await tester())(), { works: false, needs: 'ANTHROPIC_API_KEY' });
+  assert.equal(asked.length, 0);
 });

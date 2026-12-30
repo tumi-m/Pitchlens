@@ -1,6 +1,6 @@
 "use client";
 import { VisionJobs } from "@/components/vision/VisionJobs";
-import { WatchedMatches } from "@/components/reel/WatchedMatches";
+import { SavedMatches } from "@/components/reel/SavedMatches";
 import { ImportReview } from "@/components/review/ImportReview";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -30,7 +30,7 @@ export default function DashboardIndexPage() {
   const { matches, loading } = useUserMatches(user?.uid ?? "guest");
   // Vision analyses count as matches too: null until their list has been read.
   const [visionCount, setVisionCount] = useState<number | null>(null);
-  const [watchedCount, setWatchedCount] = useState(0);
+  const [savedCount, setSavedCount] = useState(0);
 
   if (authLoading) return <LoadingScreen />;
 
@@ -45,7 +45,8 @@ export default function DashboardIndexPage() {
                 Your Matches
               </h1>
               <p className="text-pitch-muted mt-1">
-                {visionCount !== null && `${visionCount} ${visionCount === 1 ? "analysis" : "analyses"} · `}
+                {savedCount > 0 && `${savedCount} with a score · `}
+                {visionCount !== null && (visionCount > 0 || !savedCount) && `${visionCount} ${visionCount === 1 ? "analysis" : "analyses"} · `}
                 {matches.length} manual review{matches.length !== 1 ? "s" : ""} · This device
               </p>
             </div>
@@ -58,7 +59,7 @@ export default function DashboardIndexPage() {
           </div>
 
           <LegacyPurgedNotice />
-          <WatchedMatches onCount={setWatchedCount} />
+          <SavedMatches onCount={setSavedCount} />
           <VisionJobs onCount={setVisionCount} />
           {loading ? (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -67,7 +68,7 @@ export default function DashboardIndexPage() {
               ))}
             </div>
           ) : matches.length === 0 ? (
-            visionCount === 0 && !watchedCount ? <EmptyState /> : null
+            visionCount === 0 && !savedCount ? <EmptyState /> : null
           ) : (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {matches.map((match, i) => (
@@ -228,7 +229,7 @@ function EmptyState() {
         No matches yet
       </h2>
       <p className="text-pitch-muted mb-6">
-        Choose a match video and its score, stats and highlights appear here.
+        Choose a match video. Its score and stats are kept here, on this device.
       </p>
       <Link href="/reel" className="pitch-button-primary">
         Choose match video

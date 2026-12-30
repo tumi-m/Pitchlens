@@ -29,7 +29,75 @@ test("on a laptop the one button is in sight beside the video", async ({ page })
   await page.goto("/");
   await expect(page.getByText("Choose match video")).toBeInViewport({ ratio: 1 });
   await page.getByLabel("Match video").setInputFiles(VIDEO);
-  await expect(page.getByRole("button", { name: "Watch the match for me" })).toBeInViewport({ ratio: 1 });
+  const watch = page.getByRole("button", { name: "Watch the match for me" });
+  await expect(watch).toBeInViewport({ ratio: 1 });
+  // What follows the tap is said in the same place, not below the screen.
+  await watch.click();
+  await expect(page.getByText("Enter the access code first.")).toBeInViewport({ ratio: 1 });
+  await page.route("**/api/watch?step=*", (r) => (r.request().url().includes("kits")
+    ? r.fulfill({ json: { football: true, a: { kit: "yellow", colour: "Yellow" }, b: { kit: "black", colour: "Black" } } })
+    : undefined)); // the rest keeps the page waiting
+  await page.getByLabel("Access code").fill("let-me-in");
+  await watch.click();
+  await expect(page.getByRole("progressbar", { name: "Watching" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("button", { name: "Stop" })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByText(/To tag a moment yourself/)).toHaveCount(0);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+});
+
+test("on a phone the video stays in sight above the tagging buttons, which never move under a finger", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 664 });
+  await page.route("**/api/watch", (r) => r.fulfill({ json: { available: true, needs: null } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "AI watches your match for you" })).toBeVisible();
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await page.getByText("Name the teams or add a moment yourself").click();
+  const goal = page.getByRole("button", { name: "Goal", exact: true });
+  await goal.scrollIntoViewIfNeeded();
+  await expect(page.locator("video").first()).toBeInViewport({ ratio: 0.9 });
+  const before = (await goal.boundingBox())!.y;
+  await goal.click();
+  await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
+  expect((await goal.boundingBox())!.y).toBe(before);
+});
+
+test("a name being typed is never cut off, and its letters never tag anything", async ({ page }) => {
+  let on = false;
+  await page.route("**/api/watch", (r) => r.fulfill({ json: { available: on, needs: null } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Turn your match video into highlights" })).toBeVisible();
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await page.getByLabel("Team 1").fill("Ro");
+  on = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByRole("button", { name: "Watch the match for me" })).toBeVisible();
+  await page.keyboard.type("ckets");
+  await expect(page.getByLabel("Team 1")).toHaveValue("Rockets");
+  await expect(page.getByRole("button", { name: "Goal", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Remove (Chance|Save|Skill|Goal)/ })).toHaveCount(0);
+});
+
+test("New match in the menu starts again when a match is already open", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/reel");
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await page.getByRole("button", { name: "Goal", exact: true }).click();
+  await page.getByRole("button", { name: "Toggle mobile menu" }).click();
+  await page.getByRole("link", { name: "New match", exact: true }).click();
+  await expect(page.getByText("Choose match video")).toBeVisible();
+  // Nothing is lost: it is listed, and the same video brings it back.
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
+  await page.goto("/dashboard");
+  await expect(page.getByRole("region", { name: "Scores and stats" })).toContainText(/Home1Away0/);
+  await expect(page.getByText("No matches yet")).toHaveCount(0);
+});
+
+test("a connection that died without a word is noticed", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.route("**/api/watch", () => {});
+  await page.goto("/");
+  await expect(page.getByRole("alert").filter({ hasText: "could not reach the AI" })).toBeVisible({ timeout: 40_000 });
 });
 
 test("a site that cannot be asked about its AI says so instead of only offering tagging", async ({ page }) => {
@@ -58,4 +126,11 @@ test("the tracking page points whoever wants the score to the AI", async ({ page
   await page.goto("/upload");
   await page.getByRole("link", { name: /Want the score, stats and highlights/ }).click();
   await expect(page).toHaveURL(/\/reel$/);
+});
+
+test("an AI account that refuses is named before anyone chooses a video", async ({ page }) => {
+  await page.route("**/api/watch", (r) => r.fulfill({ json: { available: true, needs: null } }));
+  await page.route("**/api/watch/test", (r) => r.fulfill({ json: { works: false, detail: "This site's AI account has no credit left." } }));
+  await page.goto("/");
+  await expect(page.getByRole("alert").filter({ hasText: "cannot watch matches on this site right now. This site's AI account has no credit left." })).toBeVisible();
 });
