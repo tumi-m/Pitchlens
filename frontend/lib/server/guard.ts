@@ -29,6 +29,7 @@ const GUESSES = 20;
 /**
  * What is wrong with the access code sent along, or null. After many different wrong ones from an address, its next
  * ones are not even looked at. `code`: with "access" the page forgets the code it sent; "full" says nothing about it.
+ * `x-pitchlens-key` is for the owner's own tools, whose store of secrets sends the code along unseen.
  */
 export function codeProblem(headers: Headers, expected: string): { status: 401 | 429; detail: string; code: "access" | "full" } | null {
   const hour = Math.floor(Date.now() / 3_600_000);
@@ -39,15 +40,15 @@ export function codeProblem(headers: Headers, expected: string): { status: 401 |
   const seen = wrong.get(from);
   const codes = seen?.hour === hour ? seen.codes : new Set<string>();
   if (codes.size >= GUESSES) return { status: 429, detail: "Too many wrong access codes from this connection. Try again in an hour.", code: "full" };
-  const sent = headers.get("x-pitchlens-access")?.trim();
-  if (sameSecret(sent ?? null, expected)) return null;
-  if (!sent) return { status: 401, detail: "Enter the access code to continue.", code: "access" };
+  const sent = ["x-pitchlens-access", "x-pitchlens-key"].map((name) => headers.get(name)?.trim()).filter((code) => !!code) as string[];
+  if (sent.map((code) => sameSecret(code, expected)).includes(true)) return null;
+  if (!sent.length) return { status: 401, detail: "Enter the access code to continue.", code: "access" };
   if (from) {
-    codes.add(createHash("sha256").update(sent).digest("base64"));
+    for (const code of sent) codes.add(createHash("sha256").update(code).digest("base64"));
     wrong.delete(from);
     wrong.set(from, { hour, codes });
     if (wrong.size > 5000) wrong.delete(wrong.keys().next().value!);
-    if (codes.size === GUESSES) console.warn("access: many wrong codes from one address");
+    if (codes.size >= GUESSES) console.warn("access: many wrong codes from one address");
   }
   return { status: 401, detail: "That access code was not accepted.", code: "access" };
 }

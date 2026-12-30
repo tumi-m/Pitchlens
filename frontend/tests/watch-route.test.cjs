@@ -110,7 +110,7 @@ async function nameOf({ step = 'look', times = [10, 12], pictures = [jpeg(), jpe
   return Buffer.from(sum).toString('hex');
 }
 const until = async (yes) => { while (!yes()) await new Promise((done) => setTimeout(done, 5)); };
-async function post({ at = route, address, step = 'look', access = CODE, origin = 'https://pitchlens.example', times = [10, 12], pictures = [jpeg(), jpeg()], hint = 'people shouted here' } = {}) {
+async function post({ at = route, address, key, step = 'look', access = CODE, origin = 'https://pitchlens.example', times = [10, 12], pictures = [jpeg(), jpeg()], hint = 'people shouted here' } = {}) {
   const form = new FormData();
   form.set('times', JSON.stringify(times));
   form.set('kits', JSON.stringify(['red shirts', 'blue shirts']));
@@ -123,6 +123,7 @@ async function post({ at = route, address, step = 'look', access = CODE, origin 
   // Request drops a Host header; the route only ever sees one that Next has kept.
   const kept = new Headers(request.headers); kept.set('host', 'pitchlens.example');
   if (address) kept.set('x-vercel-forwarded-for', address);
+  if (key) kept.set('x-pitchlens-key', key);
   const res = await at.POST({ headers: kept, nextUrl: new URL(request.url), signal: request.signal, formData: () => request.formData() });
   return { status: res.status, body: await res.json() };
 }
@@ -159,6 +160,16 @@ test('guessing the code is slow, and does not lock out anybody else', async () =
   assert.deepEqual(await post({ address }).then((r) => [r.status, r.body.code]), [429, 'full']);
   assert.equal(asked.length, 0);
   assert.equal((await post({ address: '203.0.113.10' })).status, 200);
+});
+
+test("the owner's own tools can send the code by the other name, and guessing is no quicker that way", async () => {
+  const address = '203.0.113.12';
+  // The page sends whatever was typed; the store of secrets adds the real one.
+  assert.equal((await post({ access: 'typed', key: CODE, address })).status, 200);
+  assert.equal((await post({ access: null, key: CODE, address })).status, 200);
+  assert.equal((await post({ access: null, key: 'wrong', address })).status, 401);
+  for (let i = 0; i < 10; i++) assert.equal((await post({ access: `one ${i}`, key: `other ${i}`, address })).status, 401);
+  assert.equal((await post({ key: CODE, address })).status, 429);
 });
 
 test('a phone that keeps sending an old code locks nobody out who shares its connection', async () => {
