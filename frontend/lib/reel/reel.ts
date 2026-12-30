@@ -63,7 +63,8 @@ export const CLIP_BEFORE = 9;
 /** Where only the celebration was seen, the goal was a while before it. */
 export const CLIP_BEFORE_AFTERMATH = 30;
 export const CLIP_AFTER = 5;
-export const MAX_MOMENTS = 100;
+/** More than the AI ever finds: whatever did not fit would be missing from the score. */
+export const MAX_MOMENTS = 250;
 
 export type Clip = { from: number; to: number; moments: Moment[] };
 

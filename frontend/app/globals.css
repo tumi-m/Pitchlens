@@ -121,3 +121,8 @@
 button:focus-visible, a:focus-visible { outline: 2px solid #65e6a4; outline-offset: 4px; }
 button:disabled { opacity: .45; cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+/* The browser's own bar is square and grey. */
+progress { appearance: none; display: block; height: .5rem; border: 0; border-radius: 9999px; overflow: hidden; background: rgb(255 255 255 / .1); }
+progress::-webkit-progress-bar { background: transparent; }
+progress::-webkit-progress-value { background: #65e6a4; border-radius: 9999px; transition: width .4s; }
+progress::-moz-progress-bar { background: #65e6a4; border-radius: 9999px; }

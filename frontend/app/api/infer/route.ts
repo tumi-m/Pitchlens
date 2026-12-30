@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "node:crypto";
+import { codeProblem } from "@/lib/server/guard";
 export const maxDuration = 30;
 export const runtime = "nodejs";
 const MAX_BODY = 1_500_000;
@@ -20,14 +20,6 @@ function accessMode() {
   if (firebase) return { kind: "firebase" as const };
   if (code) return { kind: "code" as const, code };
   return { kind: "closed" as const };
-}
-/** Spaces and line breaks around a code are never part of it: the site trims what
- * people type, and a value pasted into the hosting dashboard often carries a newline. */
-function sameSecret(given: string | null, expected: string) {
-  if (!given) return false;
-  const a = Buffer.from(given.trim());
-  const b = Buffer.from(expected.trim());
-  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
 }
 export async function GET() {
   const mode = accessMode();
@@ -52,17 +44,8 @@ export async function POST(request: NextRequest) {
       { error: "AI frame inspection needs VISION_ACCESS_CODE or Firebase sign-in on this site." },
       { status: 503 },
     );
-  const sent = request.headers.get("x-pitchlens-access");
-  if (mode.kind === "code" && !sameSecret(sent, mode.code))
-    return NextResponse.json(
-      {
-        error: sent
-          ? "That access code was not accepted"
-          : "Enter the access code to use AI detection",
-        code: "access",
-      },
-      { status: 401 },
-    );
+  const no = mode.kind === "code" ? codeProblem(request.headers, mode.code) : null;
+  if (no) return NextResponse.json({ error: no.detail, code: no.code }, { status: no.status });
   if (mode.kind === "firebase") {
     try {
       const token = request.headers

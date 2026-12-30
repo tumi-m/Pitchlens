@@ -12,6 +12,7 @@ async function ai(page: Page, answers: Answers = {}) {
   const asked: { step: string; from: number; code: string | null; pictures: number }[] = [];
   await page.route("**/api/watch*", async (route) => {
     const request = route.request();
+    if (request.url().includes("?answer=")) return route.fulfill({ status: 404, json: { detail: "This question has not been asked.", code: "unknown" } });
     if (request.method() === "GET") return route.fulfill({ json: { available: true } });
     const step = new URL(request.url()).searchParams.get("step")!;
     const body = request.postDataBuffer()!.toString("latin1");
@@ -65,19 +66,268 @@ test("one tap: score, stats and highlights arrive without tagging anything", asy
   await page.getByLabel("Match video").setInputFiles(VIDEO);
   await expect(stats).toContainText("0Shots1");
   await expect(page.getByRole("button", { name: "Watch the match for me" })).toHaveCount(0);
+  // The highlights are made again too: a video does not survive a reload.
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  const before = asked.length;
   await page.getByRole("button", { name: /Remove Goal/ }).click();
   await expect(stats).toContainText("0Shots0");
+  expect(asked).toHaveLength(before);
 });
 
-test("a goal the AI is not sure of waits for one answer, then the highlights make themselves", async ({ page }) => {
+test("with the code on this device, choosing the video is all there is to do", async ({ page }) => {
+  await ai(page);
+  await page.addInitScript(() => localStorage.setItem("pitchlens-vision-access", "let-me-in"));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "AI watches your match for you" })).toBeVisible();
+  await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
+});
+
+test("an answer that takes long, or whose connection breaks, is fetched and not asked for again", async ({ page }) => {
+  const asked = await ai(page);
+  const names: string[] = [];
+  let slow = true;
+  await page.route("**/api/watch?step=*", async (route) => {
+    const step = new URL(route.request().url()).searchParams.get("step");
+    asked.push({ step: step!, from: 0, code: null, pictures: 0 });
+    // The first question is taken and answered later; from the second on the line breaks once the pictures are there.
+    return step === "kits" ? route.fulfill({ status: 202, json: { working: true } }) : route.abort("connectionreset");
+  });
+  await page.route("**/api/watch?answer=*", async (route) => {
+    const name = new URL(route.request().url()).searchParams.get("answer")!;
+    if (slow && !names.length) {
+      slow = false;
+      return route.fulfill({ status: 202, json: { working: true } });
+    }
+    if (!names.includes(name)) names.push(name);
+    const n = names.indexOf(name);
+    return route.fulfill({ json: [
+      { football: true, a: { kit: "yellow shirts", colour: "Yellow" }, b: { kit: "black shirts", colour: "Black" } },
+      { events: [{ t: 20, kind: "goal", team: "B", note: "ball in the net" }], ball: [] },
+      { what: "goal", t: 20, team: "B", sure: true },
+    ][n] });
+  });
+  await start(page);
+  await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"], { timeout: 45_000 });
+  expect(asked.map((a) => a.step)).toEqual(["kits", "stretch", "look"]);
+  expect(names.every((n) => /^[0-9a-f]{64}$/.test(n))).toBe(true);
+});
+
+test("a goal the AI is not sure of holds nothing up: the highlights come at once, and again with the score", async ({ page }) => {
   await ai(page, { look: () => ({ what: "goal", t: 20, team: "A", sure: false }) });
   await start(page);
   const check = page.getByRole("region", { name: "Check the clips" });
   await expect(check).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByTestId("reel-ready")).toHaveCount(0);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(check).toBeVisible();
+  await expect(page.getByRole("button", { name: /poster/i })).toHaveCount(0);
   await check.getByRole("button", { name: "Goal Yellow" }).click();
+  await expect(page.getByText("Making your highlights…")).toBeVisible();
   await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
   await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+});
+
+const UNSURE = { stretch: { events: [{ t: 5, kind: "goal", team: "A", note: "x" }, { t: 20, kind: "goal", team: "B", note: "x" }], ball: [] }, look: (hint: string) => ({ what: "goal", t: /^5 s/.test(hint) ? 5 : 20, team: /^5 s/.test(hint) ? "A" : "B", sure: /^5 s/.test(hint) }) };
+
+for (const how of ["in the list", "by removing it"])
+  test(`the highlights get the score too when the last question is settled ${how}`, async ({ page }) => {
+    await ai(page, UNSURE);
+    await start(page);
+    await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/Answer the question and they get the score too/)).toBeVisible();
+    if (how === "in the list") {
+      await page.getByRole("button", { name: /^Found 0:20/ }).click();
+      const row = page.getByRole("group", { name: /Change Found/ });
+      await row.getByRole("button", { name: "Goal" }).click();
+      await row.getByRole("button", { name: "Black" }).click();
+    } else await page.getByRole("button", { name: /Remove/ }).last().click();
+    await expect(page.getByText("Your highlights are ready.", { exact: true })).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText(/from before your last changes/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /poster/i })).toBeVisible();
+  });
+
+test("an answer while the highlights are being made starts them again at once, and the old video stays until the new one is there", async ({ page }) => {
+  await ai(page, UNSURE);
+  await start(page);
+  const check = page.getByRole("region", { name: "Check the clips" });
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  const old = await page.getByLabel("Your highlights").getAttribute("src");
+  await check.getByRole("button", { name: "Goal Black" }).click();
+  await expect(page.getByText("The new one is on its way.")).toBeVisible();
+  await expect(page.getByLabel("Your highlights")).toHaveAttribute("src", old!);
+  await page.getByLabel("Team 1").fill("Reds"); // meanwhile
+  await expect(page.getByLabel("Your highlights")).not.toHaveAttribute("src", old!, { timeout: 30_000 });
+});
+
+test("mobile data is not spent without a tap", async ({ page }) => {
+  const asked = await ai(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("pitchlens-vision-access", "let-me-in");
+    Object.defineProperty(navigator, "connection", { value: { type: "cellular" } });
+  });
+  await page.goto("/");
+  await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(page.getByText(/you are on mobile data/)).toBeVisible();
+  await page.waitForTimeout(500);
+  expect(asked).toHaveLength(0);
+  await page.getByRole("button", { name: "Watch the match for me" }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+});
+
+test("a second tab does not watch the same video at the same time", async ({ page, context }) => {
+  await context.addInitScript(() => localStorage.setItem("pitchlens-vision-access", "let-me-in"));
+  await ai(page, { stretch: () => new Promise(() => {}) });
+  await page.goto("/");
+  await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(page.getByLabel("Watching")).toBeVisible();
+  const other = await context.newPage();
+  const asked = await ai(other);
+  await other.goto("/");
+  await other.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(other.getByRole("alert").filter({ hasText: "Another tab of this browser is already watching" })).toBeVisible();
+  expect(asked).toHaveLength(0);
+  await page.close();
+  await other.getByRole("button", { name: "Watch the match for me" }).click();
+  await expect(other.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+});
+
+test("a match that was not finished is named, and choosing it again is enough", async ({ page }) => {
+  let hang = true;
+  const asked = await ai(page, { stretch: { events: [{ t: 20, kind: "goal", team: "B", note: "x" }], ball: [] }, look: () => (hang ? new Promise(() => {}) : undefined) });
+  await start(page);
+  await expect.poll(() => asked.filter((a) => a.step === "look").length).toBe(1);
+  hang = false;
+  await page.reload();
+  await expect(page.getByText(/The AI has not finished reel.mp4/)).toBeVisible();
+  await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  expect(asked.map((a) => a.step)).toEqual(["kits", "stretch", "look", "look"]);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "AI watches your match for you" })).toBeVisible();
+  await expect(page.getByText(/The AI has not finished/)).toHaveCount(0);
+});
+
+test("what the AI cannot answer costs nothing more on the next visit, and does not hold the highlights back", async ({ page }) => {
+  const asked = await ai(page, { stretch: (from: number) => (from ? { events: [], ball: [] } : undefined), fail: (step, _n, from) => (step === "stretch" && from > 290 ? { status: 502, code: "unusable" } : null) });
+  await start(page, undefined, LONG);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByText(/The AI has not seen 5:00–6:40 yet/)).toBeVisible();
+  const before = asked.length;
+  await page.reload();
+  await page.getByLabel("Match video").first().setInputFiles(LONG);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 45_000 });
+  expect(asked).toHaveLength(before);
+  // A person who asks for it gets another try.
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect.poll(() => asked.length, { timeout: 30_000 }).toBeGreaterThan(before);
+});
+
+/** A goal at 1:00, and a kick-off at 3:20 it does not explain: what came before that is looked for. */
+const LATE = {
+  stretch: (from: number) => ({ events: [{ t: 60, kind: "goal", team: "B", note: "x" }, { t: 200, kind: "kick_off", team: "A", note: "x" }].filter((e) => e.t >= from && e.t < from + 150), ball: [] }),
+  look: () => ({ what: "goal", t: 60, team: "B", sure: true }),
+};
+
+for (const how of ["stopped", "refused again"])
+  test(`the last answer given while the rest is watched still brings the highlights, also when that is ${how}`, async ({ page }) => {
+    let letGo = () => {};
+    let gate = Promise.resolve();
+    await ai(page, LATE);
+    await page.route("**/api/watch?step=look*", async (route) => {
+      if (/name="hint"\r\n\r\n60 s/.test(route.request().postDataBuffer()!.toString("latin1"))) return route.fallback();
+      await gate;
+      await route.fulfill({ status: 503, json: { detail: "No credit left.", code: "off" } }).catch(() => {});
+    });
+    await start(page, undefined, LONG);
+    await expect(page.getByText("The AI has watched most of your match.")).toBeVisible({ timeout: 45_000 });
+    gate = new Promise((done) => { letGo = done; });
+    await page.getByRole("button", { name: "Watch the rest" }).click();
+    await expect(page.getByLabel("Watching")).toBeVisible();
+    await page.getByRole("region", { name: "Check the clips" }).getByRole("button", { name: "Nothing" }).click();
+    await expect(page.getByText("All checked. Your highlights with the score follow when the AI has finished.")).toBeVisible();
+    if (how === "stopped") await page.getByRole("button", { name: "Stop" }).click();
+    letGo();
+    await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
+  });
+
+test("whose kit is whose is asked once, also when the page is loaded again in the middle", async ({ page }) => {
+  let hang = true;
+  await ai(page, { stretch: { events: [{ t: 20, kind: "goal", team: "B", note: "x" }], ball: [] }, look: () => (hang ? new Promise(() => {}) : undefined) });
+  await start(page, async () => {
+    await unfold(page);
+    await page.getByLabel("Team 1").fill("Lions");
+  });
+  const kit = page.getByRole("region", { name: "Which kit" });
+  await kit.getByRole("button", { name: /Black/ }).click();
+  await expect(kit).toHaveCount(0);
+  hang = false;
+  await page.reload();
+  await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(kit).toHaveCount(0);
+  await expect(page.getByLabel("Team 1")).toHaveValue("Lions");
+  await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
+});
+
+test("what was put right in one tab is not undone by another", async ({ page, context }) => {
+  await context.addInitScript(() => localStorage.setItem("pitchlens-vision-access", "let-me-in"));
+  let finish = () => {};
+  const gate = new Promise<void>((done) => { finish = done; });
+  await ai(page, { stretch: async () => { await gate; return undefined; } });
+  await page.goto("/");
+  await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(page.getByLabel("Watching")).toBeVisible();
+  const other = await context.newPage();
+  const asked = await ai(other);
+  await other.goto("/");
+  await other.getByLabel("Match video").first().setInputFiles(VIDEO);
+  await expect(other.getByRole("alert").filter({ hasText: "Another tab" })).toBeVisible();
+  finish();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await page.getByLabel(/Player for Goal at 0:20/).fill("Rita");
+  await page.waitForTimeout(300);
+  await page.close();
+  await other.getByRole("button", { name: "Watch the match for me" }).click();
+  await expect(other.getByLabel(/Player for Goal at 0:20/)).toHaveValue("Rita");
+  await expect(other.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  expect(asked).toHaveLength(0);
+});
+
+test("a second try that brings nothing new leaves the video as it is, and the page promises no score it cannot give", async ({ page }) => {
+  await ai(page, { ...LATE, fail: (step, _n, from) => (step === "look" && from > 100 ? { status: 503, code: "off", detail: "No credit left." } : null) });
+  await start(page, undefined, LONG);
+  await expect(page.getByText("The AI has watched most of your match.")).toBeVisible({ timeout: 45_000 });
+  await page.getByRole("button", { name: /^Make highlights/ }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Watch the rest" }).click();
+  await expect(page.getByText("No credit left.").first()).toBeVisible();
+  await expect(page.getByLabel("Watching")).toHaveCount(0);
+  await expect(page.getByText(/from before your last changes/)).toHaveCount(0);
+});
+
+test("a video that cannot be made is not called on its way", async ({ page }) => {
+  await ai(page);
+  await page.addInitScript(() => { VideoEncoder.prototype.encode = () => { throw new Error("no"); }; });
+  await start(page);
+  await expect(page.getByRole("alert").filter({ hasText: "could not be made in this browser" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/is making your highlights|Making your highlights/)).toHaveCount(0);
+});
+
+test("minutes count from the kick-off also when only the second try saw it, unless it was cleared by hand", async ({ page }) => {
+  let broken = true;
+  await ai(page, {
+    stretch: (from: number) => ({ events: [{ t: 90, kind: "kick_off", team: "A", note: "x" }, { t: 330, kind: "goal", team: "B", note: "x" }].filter((e) => e.t >= from && e.t < from + 150), ball: [] }),
+    look: () => ({ what: "goal", t: 330, team: "B", sure: true }),
+    fail: (step, _n, from) => (broken && step === "stretch" && (from < 100 || from > 290) ? { status: 422, code: "" } : null),
+  });
+  await start(page, undefined, LONG);
+  await expect(page.getByRole("button", { name: "Watch the rest" }).or(page.getByRole("button", { name: "Watch the match for me" })).first()).toBeVisible({ timeout: 45_000 });
+  broken = false;
+  await page.getByRole("button", { name: /Watch the (rest|match for me)/ }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 45_000 });
+  await expect(page.getByRole("button", { name: /^Goal 5:30/ })).toContainText("5′");
 });
 
 test("a refused code asks again, and nothing more is sent", async ({ page }) => {
@@ -142,7 +392,7 @@ test("what could not be watched is named, holds back the final score, and only t
   let broken = true;
   const asked = await ai(page, { fail: (step, _n, from) => (broken && step === "stretch" && from > 100 && from < 300 ? { status: 422, code: "" } : null) });
   await start(page, undefined, LONG);
-  await expect(page.getByText(/The AI has not seen 3:00–6:00 yet/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/The AI has not seen 2:30–5:00 yet/)).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId("reel-ready")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /poster/i })).toHaveCount(0);
   broken = false;
@@ -179,7 +429,6 @@ test("after Stop or a reload it carries on instead of paying again", async ({ pa
   hang = false;
   await page.reload();
   await page.getByLabel("Match video").setInputFiles(VIDEO);
-  await page.getByRole("button", { name: "Watch the match for me" }).click();
   await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"], { timeout: 30_000 });
   expect(asked.filter((a) => a.step === "kits")).toHaveLength(1);
   expect(asked.filter((a) => a.step === "stretch")).toHaveLength(1);
@@ -240,11 +489,9 @@ test("the hourly limit during the close looks is said, and the rest comes later 
   await expect(page.getByText(/saw no goals/)).toHaveCount(0);
   await expect(page.getByTestId("reel-ready")).toHaveCount(0);
   full = false;
-  // Also after a reload. The open question answers itself.
+  // Also after a reload, by itself. So does the open question.
   await page.reload();
   await page.getByLabel("Match video").setInputFiles(VIDEO);
-  await expect(page.getByRole("region", { name: "Check the clips" })).toBeVisible();
-  await page.getByRole("button", { name: "Watch the rest" }).click();
   await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
   await expect(page.getByRole("region", { name: "Match stats" })).toContainText("1Shots1");
@@ -339,10 +586,11 @@ test("a file that ends early is not called watched, and no picture is paid for t
   await start(page, undefined, { name: "half.mp4", mimeType: "video/mp4", buffer: whole.subarray(0, Math.round(whole.length * 0.6)) });
   await expect(page.getByText(/The video cannot be read at \d:\d\d–6:40/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByText(/saw no goals/)).toHaveCount(0);
+  await expect(page.getByText("The AI has watched most of your match.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Watch the rest" })).toHaveCount(0);
   const stretches = asked.filter((a) => a.step === "stretch");
   expect(stretches.length).toBeLessThan(3);
-  expect(stretches.reduce((sum, a) => sum + a.pictures, 0)).toBeLessThan(90);
+  expect(stretches.reduce((sum, a) => sum + a.pictures, 0)).toBeLessThan(180);
   await page.getByRole("button", { name: "The score is right as it is" }).click();
   await expect(page.getByText(/cannot be read/)).toHaveCount(0);
 });
@@ -354,7 +602,7 @@ test("a connection that dies without a word is given up and tried again", async 
   await start(page);
   await expect.poll(() => asked.filter((a) => a.step === "stretch").length).toBe(1);
   silent = false;
-  await page.clock.fastForward(299_000);
+  await page.clock.fastForward(239_000);
   expect(asked.filter((a) => a.step === "stretch")).toHaveLength(1);
   await page.clock.fastForward(5_000);
   await page.clock.fastForward(5_000);
@@ -364,22 +612,22 @@ test("a connection that dies without a word is given up and tried again", async 
 test("the hourly limit lets the questions already taken finish", async ({ page }) => {
   let full = true;
   const asked = await ai(page, {
-    stretch: async () => {
-      await new Promise((done) => setTimeout(done, 1500));
+    stretch: async (from: number) => {
+      await new Promise((done) => setTimeout(done, from ? 3000 : 1000));
       return NOTHING;
     },
-    fail: (step, _n, from) => (full && step === "stretch" && from > 100 && from < 300 ? { status: 429, code: "full" } : null),
+    fail: (step, _n, from) => (full && step === "stretch" && from > 290 ? { status: 429, code: "full" } : null),
   });
   await start(page, undefined, LONG);
-  await expect(page.getByText(/The AI has not seen 3:00–6/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/The AI has not seen 5:00–6:40 yet/)).toBeVisible({ timeout: 30_000 });
   full = false;
   const before = asked.length;
   await page.getByRole("button", { name: "Watch the rest" }).click();
   await expect(page.getByText(/saw no goals/)).toBeVisible({ timeout: 30_000 });
-  expect(asked.slice(before).filter((a) => a.step === "stretch").every((a) => a.from >= 170)).toBe(true);
+  expect(asked.slice(before).filter((a) => a.step === "stretch").every((a) => a.from >= 290)).toBe(true);
 });
 
-test("heavy pictures go in two halves, and a half already answered is not asked again", async ({ page }) => {
+test("heavy pictures go in several parts, and a part already answered is not asked again", async ({ page }) => {
   // As from a grainy camera: every picture weighs 80 KB.
   await page.addInitScript(() => {
     const heavier = (b: Blob | null) => b && new Blob([b, new Uint8Array(80_000)], { type: "image/jpeg" });
@@ -389,15 +637,15 @@ test("heavy pictures go in two halves, and a half already answered is not asked 
     HTMLCanvasElement.prototype.toBlob = function (done, ...rest) { toBlob.call(this, (b) => done(heavier(b)), ...rest); };
   });
   let broken = true;
-  const asked = await ai(page, { stretch: NOTHING, fail: (step, _n, from) => (broken && step === "stretch" && from > 60 && from < 170 ? { status: 422, code: "" } : null) });
+  const asked = await ai(page, { stretch: NOTHING, fail: (step, _n, from) => (broken && step === "stretch" && from > 60 && from < 145 ? { status: 422, code: "" } : null) });
   await start(page, undefined, LONG);
-  await expect(page.getByText(/The AI has not seen 0:00–3:00 yet/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/The AI has not seen 0:00–2:30 yet/)).toBeVisible({ timeout: 60_000 });
   broken = false;
   await page.getByRole("button", { name: "Watch the rest" }).click();
   await expect(page.getByText(/saw no goals/)).toBeVisible({ timeout: 30_000 });
-  const halves = asked.filter((a) => a.step === "stretch");
-  expect(halves.every((a) => a.pictures <= 30)).toBe(true);
-  expect(halves.filter((a) => a.from < 60)).toHaveLength(1);
+  const parts = asked.filter((a) => a.step === "stretch");
+  expect(parts.every((a) => a.pictures <= 40)).toBe(true);
+  expect(parts.filter((a) => a.from < 60)).toHaveLength(2);
 });
 
 test("a busy AI is waited for as long as it asks, and nothing is lost", async ({ page }) => {
@@ -466,8 +714,8 @@ test("a security check in the middle of a match is explained, and nothing is pai
   blocked = false;
   await page.reload();
   await page.getByLabel("Match video").setInputFiles(VIDEO);
-  await page.getByRole("button", { name: "Watch the rest" }).click();
-  await expect(page.getByText(/still has to look closely/)).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText(/still has to look closely/)).toHaveCount(0);
   expect(asked.filter((a) => a.step !== "look").length).toBe(before);
 });
 

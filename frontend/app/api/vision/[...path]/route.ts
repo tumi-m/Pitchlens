@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { sameSecret } from "@/lib/server/guard";
+import { codeProblem } from "@/lib/server/guard";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -104,17 +104,8 @@ async function proxy(
         { status: 403 },
       );
     // Analysis uses paid compute: the optional shared code keeps strangers out.
-    const sent = request.headers.get("x-pitchlens-access");
-    if (accessCode && !erasure && !consent && !sameSecret(sent, accessCode))
-      return Response.json(
-        {
-          detail: sent
-            ? "That access code was not accepted."
-            : "Enter the access code to continue.",
-          code: "access",
-        },
-        { status: 401 },
-      );
+    const no = accessCode && !erasure && !consent ? codeProblem(request.headers, accessCode) : null;
+    if (no) return Response.json({ detail: no.detail, code: no.code }, { status: no.status });
   }
   // Training switches the ball model every browser uses: never from an open site.
   // The person reading this is a team owner, not the operator: no settings named.

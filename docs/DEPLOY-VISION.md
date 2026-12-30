@@ -108,12 +108,17 @@ Environment Variables** (tick Production and Preview):
 | --- | --- |
 | `VISION_SERVICE_URL` | The Railway URL, e.g. `https://pitchlens-vision.up.railway.app` (no trailing slash needed) |
 | `VISION_SERVICE_TOKEN` | Exactly the same secret as on Railway |
-| `VISION_ACCESS_CODE` | Optional. A code you give to people allowed to analyse videos. Use at least 12 random characters: wrong guesses are not rate-limited. The same code also unlocks the optional Roboflow frame inspection in manual review when Firebase sign-in is not configured. **Leave it unset only for a small test group:** anyone who has the site's link can then start analyses on your paid worker (each browser still sees only its own matches). While it is unset, AI frame inspection and site training stay off. With or without a code, the worker starts at most `VISION_MAX_JOBS_PER_DAY` analyses per 24 hours (a Railway variable; default 30, 0 = no limit). Set a spending limit in Modal too. To open a running site, deploy a build that supports it first, confirm it shows Ready, then delete the variable and redeploy: an older build refuses all analysis without a code. |
-| `ANTHROPIC_API_KEY` | Optional. Lets AI watch matches on the highlights page (`/reel`): it finds the goals, shots, saves, corners and possession from still pictures that the browser cuts out of the video. It stays off until `VISION_ACCESS_CODE` is set too. A 40-minute match costs roughly $3 to $6 at list prices (an estimate; the function log shows the tokens each question really used). **Set a monthly spend limit for the key's workspace in the Anthropic Console.** That is the firm limit. |
-| `WATCH_CALLS_PER_HOUR` | Optional, default 400. A brake: questions to the AI per hour for each running copy of the site. One 40-minute match is about 30 to 60. 0 switches the AI off. |
+| `VISION_ACCESS_CODE` | Optional. A code you give to people allowed to analyse videos. Use at least 12 random characters: after 20 different wrong codes an address has to wait until the next hour, but a guesser can have many addresses. If the code leaks, see "If the access code leaks" below. The same code also unlocks the optional Roboflow frame inspection in manual review when Firebase sign-in is not configured. **Leave it unset only for a small test group:** anyone who has the site's link can then start analyses on your paid worker (each browser still sees only its own matches). While it is unset, AI frame inspection and site training stay off. With or without a code, the worker starts at most `VISION_MAX_JOBS_PER_DAY` analyses per 24 hours (a Railway variable; default 30, 0 = no limit). Set a spending limit in Modal too. To open a running site, deploy a build that supports it first, confirm it shows Ready, then delete the variable and redeploy: an older build refuses all analysis without a code. |
+| `ANTHROPIC_API_KEY` | Optional. Lets AI watch matches on the highlights page (`/reel`): it finds the goals, shots, saves, corners and possession from still pictures that the browser cuts out of the video. It stays off until `VISION_ACCESS_CODE` is set too. A match costs roughly $4 to $8 for 40 minutes and $10 to $18 for 90, at list prices (an estimate; the function log has one line per question, with the tokens it really used). **Set a monthly spend limit for the key's workspace in the Anthropic Console.** That is the firm limit. |
+| `WATCH_CALLS_PER_HOUR` | Optional, default 400. A brake: questions to the AI per hour, for each running copy of the site. Answers that are already there do not count. A match takes about 40 to 80 for 40 minutes and 90 to 200 for 90, so a busy match day may need more than 400. 0 switches the AI off. |
 
 Then **Deployments → ⋯ → Redeploy**. Environment variables only reach new
 deployments.
+
+**If the access code leaks:** set a new `VISION_ACCESS_CODE`, create a new AI key
+and delete the old one in the Anthropic Console, then redeploy. Deleting the old
+key matters: earlier deployments keep the old code and the old key, each at an
+address of its own.
 
 ## 3. Check it
 
@@ -121,7 +126,8 @@ Open `https://pitchlens1.vercel.app/api/watch/test`. The site puts three tiny
 questions to the AI with your key. `"works":true` means the key, the credit and
 the questions are all accepted; otherwise `detail` says what to put right. A
 good answer costs about two cents and is kept for the day; a refusal costs
-nothing and is asked about again after a minute.
+nothing and is asked about again after a minute. How the site avoids paying twice
+is in [WATCHING.md](WATCHING.md).
 
 1. Open `https://pitchlens1.vercel.app/api/vision/health`. Expect
    `"available":true,"hosted":true`, `"fullMatch":true` and
