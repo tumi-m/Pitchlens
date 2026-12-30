@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils/cn';
 import toast from 'react-hot-toast';
 import { currentUpload, dismissUpload, inFlight, subscribeUploads, uploadsVersion } from '@/lib/review/uploadStore';
 import { percentLabel } from '@/lib/review/uploadProgress';
+import { NEW_MATCH } from '@/lib/reel/reel';
 
 /** An upload of this tab, followed while the upload page is left for another page. */
 function UploadStatus({ pathname }: { pathname: string }) {
@@ -49,8 +50,8 @@ function UploadStatus({ pathname }: { pathname: string }) {
 }
 
 const navLinks = [
-  { href: '/reel', label: 'Highlights', icon: Film },
-  { href: '/upload', label: 'AI report', icon: Upload },
+  { href: '/reel', label: 'New match', icon: Film },
+  { href: '/upload', label: 'Player tracking', icon: Upload },
   { href: '/dashboard', label: 'Your matches', icon: LayoutDashboard },
 ];
 
@@ -62,6 +63,9 @@ export function Navbar() {
   const [authOpen, setAuthOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
+  // A link to the page someone is already on does nothing by itself.
+  const again = (href: string) => { if (href === pathname) window.dispatchEvent(new Event(NEW_MATCH)); };
+
   const handleLogout = async () => {
     await logout();
     toast.success('Signed out successfully');
@@ -72,7 +76,7 @@ export function Navbar() {
     <>
       <header className="fixed top-0 left-0 right-0 z-30 border-b border-pitch-indigo-soft/20 bg-pitch-black/80 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2.5 group">
+          <Link href="/" className="flex items-center gap-2.5 group" onClick={() => again('/')}>
             <div className="w-8 h-8 bg-pitch-green/20 border border-pitch-green/40 rounded-lg
               flex items-center justify-center group-hover:bg-pitch-green/30 transition-colors">
               <span className="text-sm">⚽</span>
@@ -86,6 +90,7 @@ export function Navbar() {
               <Link
                 key={href}
                 href={href}
+                onClick={() => again(href)}
                 className={cn(
                   'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all',
                   pathname.startsWith(href)
@@ -140,7 +145,7 @@ export function Navbar() {
               <Link
                 key={href}
                 href={href}
-                onClick={() => setMobileOpen(false)}
+                onClick={() => { setMobileOpen(false); again(href); }}
                 className="flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm text-pitch-muted hover:text-pitch-white hover:bg-pitch-indigo-deep transition-all"
               >
                 <Icon size={16} />

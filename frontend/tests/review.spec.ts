@@ -93,9 +93,9 @@ test("mobile navigation and review form fit viewport", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
   await page.getByRole("button", { name: "Toggle mobile menu" }).click();
-  await page.getByRole("link", { name: "AI report", exact: true }).click();
+  await page.getByRole("link", { name: "Player tracking", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "Get an AI report on your match" }),
+    page.getByRole("heading", { name: "Track how the players moved" }),
   ).toBeVisible();
   expect(
     await page.evaluate(

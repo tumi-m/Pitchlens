@@ -21,6 +21,7 @@ export type ReelMatch = { teams: [string, string]; colours: [string, string]; mo
 /** Colours may be left out: the defaults stand in. */
 export type ReelInput = Omit<ReelMatch, "colours"> & Partial<Pick<ReelMatch, "colours">>;
 
+export const DEFAULT_TEAMS: [string, string] = ["Home", "Away"];
 export const DEFAULT_COLOURS: [string, string] = ["#e5484d", "#3b82f6"];
 export const KIT_COLOURS: { name: string; hex: string }[] = [
   { name: "Red", hex: "#e5484d" },
@@ -248,6 +249,20 @@ export function loadReel(key: string): ReelMatch | null {
   const kickOff = typeof at === "number" && Number.isFinite(at) && at > 0 ? at : 0;
   return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], colours: [colour(0), colour(1)], moments, kickOff, watched: goodWatched(saved.watched) };
 }
+
+/** Tells an open match page to start again: a link to the page someone is on changes nothing. */
+export const NEW_MATCH = "pitchlens-new-match";
+
+/** The matches made on this device, newest first: watched by the AI or tagged by hand. */
+export const savedReels = () =>
+  Object.entries(readAll())
+    .sort((a, b) => (b[1]?.at || 0) - (a[1]?.at || 0))
+    .flatMap(([key]) => {
+      const match = loadReel(key);
+      if (!match || !(match.watched || match.moments.some((m) => m.kind !== "found"))) return [];
+      const teams = match.teams.map((t, i) => t.trim() || DEFAULT_TEAMS[i]) as [string, string];
+      return [{ key, video: key.slice(0, key.lastIndexOf("|")), match: { ...match, teams } }];
+    });
 
 /** false when the browser refused to save (private window, storage full). */
 export function saveReel(key: string, match: ReelInput): boolean {

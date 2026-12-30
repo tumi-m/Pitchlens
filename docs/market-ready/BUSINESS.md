@@ -7,7 +7,7 @@ Updated 29 December 2026.
 The AI ball statistics are the least certain part of the product and the most expensive
 to run. Teams share goals, not possession charts. So the product now has two halves:
 
-| | Match highlights (`/reel`) | AI report (`/upload`) |
+| | Match highlights (`/reel`) | Player tracking (`/upload`) |
 | --- | --- | --- |
 | Price | Free | One prepaid credit |
 | Runs on | The customer's own device | Railway and a Modal GPU |

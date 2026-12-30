@@ -3,7 +3,7 @@
 Read this first after any break. Updated 2026-12-29.
 
 **Current direction:** free match highlights made on the customer's device (`/reel`),
-and a paid AI report gated by prepaid credits (`VISION_REQUIRE_CREDITS`). Why, and the
+and a paid player tracking report gated by prepaid credits (`VISION_REQUIRE_CREDITS`). Why, and the
 arithmetic: [BUSINESS.md](BUSINESS.md). Payments: [PAYSTACK-SETUP.md](PAYSTACK-SETUP.md).
 Older notes below that call billing sandbox-only are superseded.
 

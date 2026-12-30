@@ -117,6 +117,12 @@ deployments.
 
 ## 3. Check it
 
+Open `https://pitchlens1.vercel.app/api/watch/test`. The site puts three tiny
+questions to the AI with your key. `"works":true` means the key, the credit and
+the questions are all accepted; otherwise `detail` says what to put right. A
+good answer costs about two cents and is kept for the day; a refusal costs
+nothing and is asked about again after a minute.
+
 1. Open `https://pitchlens1.vercel.app/api/vision/health`. Expect
    `"available":true,"hosted":true`, `"fullMatch":true` and
    `"accessRequired":true` when an access code is set (`false` when the site
