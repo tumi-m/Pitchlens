@@ -189,6 +189,9 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
   /** How often it knew nothing of a question that was sent. Each time may have cost money. */
   let unknown = 0;
   let turns = 0;
+  /** How often the site said that it failed, and how often because the AI had nothing useful to say. */
+  let failures = 0;
+  let useless = 0;
   /** It could not be sent in the time there is. Then it has to become smaller. */
   let heavy = false;
   for (let attempt = 0; ; attempt++) {
@@ -228,8 +231,8 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
       if (answer.status === 202) {
         sent = taken = true;
         if (name) line.taken.add(name);
-        // The line works. What broke before does not count towards giving up.
-        attempt = -1;
+        // The line works: what broke before does not count towards giving up. What failed does.
+        attempt = failures - 1;
         continue;
       }
       if (fetching && body?.code === "unknown") {
@@ -253,7 +256,8 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
       sent = !body;
       if (["access", "off", "full"].includes(body?.code)) throw new WatchError(failure, body.code);
       // The AI answered, but not with anything useful. That costs money each time: once more, then never again.
-      if (body?.code === "unusable" && (attempt || answer.status < 500)) throw new WatchError(failure, "unusable");
+      if (body && answer.status !== 429) failures++;
+      if (body?.code === "unusable" && (++useless > 1 || answer.status < 500)) throw new WatchError(failure, "unusable");
       if (answer.status < 500 && answer.status !== 429) throw new WatchError(failure);
       // Busy is not broken. A new AI account may only take so much a minute: wait as long as it says.
       if (answer.status === 429) {
@@ -277,6 +281,17 @@ async function ask<T>(step: "kits" | "stretch" | "look", pictures: Picture[], ki
     await wait(pause, signal);
     if (over()) throw new WatchError(failure);
   }
+}
+
+/** Whether the server has this question already, from before the page was loaded again. Then it is best asked in the same words. */
+async function known(step: "stretch" | "look", pictures: Picture[], kits: Kits, hint: string, line: Line): Promise<boolean> {
+  const name = await nameOf(step, pictures, kits, hint.slice(0, 300));
+  if (!name || line.taken.has(name)) return !!name;
+  const answer = await fetch(`/api/watch?answer=${name}`, { headers: { "x-pitchlens-access": line.code }, signal: AbortSignal.timeout(PATIENCE.fetch), cache: "no-store" }).catch(() => null);
+  line.signal.throwIfAborted();
+  if (answer?.status !== 200 && answer?.status !== 202) return false;
+  line.taken.add(name);
+  return true;
 }
 
 export async function watchMatch(
@@ -471,7 +486,7 @@ export async function watchMatch(
      * Cuts the pictures for each item and asks about them. Nothing that goes wrong with one ends the
      * watching: it is tried again after the others, until three rounds in a row have brought nothing.
      */
-    const askAll = async <T>(items: T[], how: { name: (item: T) => string; times: (item: T) => number[]; cut: (times: number[]) => Promise<Picture[]>; ask: (item: T, pictures: Picture[]) => Promise<void> }) => {
+    const askAll = async <T>(items: T[], how: { name: (item: T) => string; times: (item: T) => number[]; cut: (times: number[], item: T) => Promise<Picture[]>; ask: (item: T, pictures: Picture[]) => Promise<void> }) => {
       const open = (item: T) => !paid.answers[how.name(item)] && !hopeless.has(how.name(item)) && !blind.has(how.name(item));
       for (let round = 0, fruitless = 0; ; round++) {
         const left = items.filter(open);
@@ -484,7 +499,7 @@ export async function watchMatch(
           const name = how.name(item);
           while (running.size >= Math.floor(atOnce)) await Promise.race(running);
           if (refused) break;
-          const pictures = await how.cut(how.times(item)).catch((e) => lost(name, e));
+          const pictures = await how.cut(how.times(item), item).catch((e) => lost(name, e));
           signal?.throwIfAborted();
           if (pictures && !pictures.length) blind.add(name);
           if (!pictures?.length) continue;
@@ -533,7 +548,9 @@ export async function watchMatch(
           let end = i;
           while (end < pictures.length && !covered(pictures[end])) end++;
           const rest = pictures.slice(i, end);
-          const some = rest.slice(0, Math.ceil(rest.length / Math.ceil(weight(rest) / room())));
+          const pieces = Math.ceil(weight(rest) / room());
+          const whole = pieces === 1 || (rest.length === pictures.length && (await known("stretch", rest, kits, "", line)));
+          const some = whole ? rest : rest.slice(0, Math.ceil(rest.length / pieces));
           const [from, to] = [some[0].t, some[some.length - 1].t];
           const { events, ball } = await ask<{ events: Said<Seen>[]; ball: Said<Spell>[] }>("stretch", some, kits, "", line);
           const inside = (t: number) => Math.min(to, Math.max(from, t));
@@ -590,6 +607,7 @@ export async function watchMatch(
         const t = v.what === "earlier_goal" ? times[0] : Math.min(times[times.length - 1], Math.max(times[0], v.t));
         return [{ what: v.what, sure: v.sure, t, team: side(v.team), look: c.t, off: c.spread ? 0 : Math.abs(t - c.t) }];
       });
+    const hintFor = (c: Candidate) => `${Math.round(c.t)} s, ${c.note}`;
     let next = candidates(events, await loud.catch(() => []), looksFor(duration), looks.filter((l) => !l.spread));
     let from = 0.7;
     for (let pass = 0; pass < 5 && (!pass || next.length); pass++) {
@@ -602,12 +620,12 @@ export async function watchMatch(
         name: about,
         times: around,
         // Too much for the server, or for a slow line: then smaller ones have to do.
-        cut: async (at) => {
+        cut: async (at, c) => {
           const sharp = await cut(close, at, 0.72);
-          return weight(sharp) > room() ? cut(wide, at, 0.72) : sharp;
+          return weight(sharp) > room() && !(await known("look", sharp, kits, hintFor(c), line)) ? cut(wide, at, 0.72) : sharp;
         },
         ask: async (c, pictures) => {
-          const answer: Looked = { ...(await ask<Said<Verdict>>("look", pictures, kits, `${Math.round(c.t)} s, ${c.note}`, line)), of: c };
+          const answer: Looked = { ...(await ask<Said<Verdict>>("look", pictures, kits, hintFor(c), line)), of: c };
           remember(about(c), answer);
           looking();
         },
@@ -618,7 +636,11 @@ export async function watchMatch(
     }
     // What will never be answered is as good as done: the first watch's own words count for it.
     const waiting = looks.filter((c) => !said(c) && !blind.has(about(c)) && !hopeless.has(about(c)));
-    const all = [...verdicts(), ...unchecked(events, looks.filter(said))].filter((v) => v.t >= start);
+    // Before the first kick-off players warm up, and shots do not count. But filming may have begun in the middle of the
+    // match: whether something was a goal, a person says.
+    const all = [...verdicts(), ...unchecked(events, looks.filter(said))]
+      .filter((v) => v.t >= start || (v.what !== "shot" && v.what !== "save"))
+      .map((v) => (v.t < start ? { ...v, sure: false } : v));
     return {
       watched: { ...summarise(stretches, seen / times.length, missed, seen * EVERY), unread, unlooked: waiting.map((c) => ({ t: placeOf(c), goal: !!c.goal })) },
       moments: outsideShootOut(momentsFrom(all, kickOffs, () => crypto.randomUUID()), events),

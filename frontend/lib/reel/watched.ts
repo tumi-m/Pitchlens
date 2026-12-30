@@ -108,7 +108,7 @@ const explains = (kickOffs: number[], goal: Verdict, sign: Verdict) =>
 export function searches(verdicts: Verdict[], kickOffs: number[], start = 0): Candidate[] {
   const found = verdicts.filter((v) => v.what === "goal");
   const goals = found.map((v) => v.t);
-  const traces = verdicts.filter((v) => v.what === "earlier_goal" && v.t > start + 5 && !found.some((g) => explains(kickOffs, g, v)));
+  const traces = verdicts.filter((v) => v.what === "earlier_goal" && v.t > 5 && !found.some((g) => explains(kickOffs, g, v)));
   const far = found.filter((v) => (v.off ?? 0) > FAR && !found.some((g) => !rough(g) && !g.unseen && near(g.t, v.t, GOALS_APART)));
   const kicks = [...kickOffs].sort((a, b) => a - b);
   const restarts = kicks.filter((k, i) => {

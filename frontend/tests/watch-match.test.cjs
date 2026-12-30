@@ -2,6 +2,7 @@ const { test, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
 const ts = require('typescript');
 
 /**
@@ -42,15 +43,30 @@ async function fetchIt(url, { method = 'GET', body } = {}) {
   const name = at.searchParams.get('answer');
   if (line.down()) throw new TypeError('no connection');
   if (method === 'GET' && !name) return Response.json({ available: true });
-  if (name) { line.fetched++; return line.kept.has(name) ? Response.json(line.kept.get(name)) : Response.json({ code: 'unknown' }, { status: 404 }); }
+  if (name) return line.kept.has(name) ? line.kept.get(name)() : Response.json({ code: 'unknown' }, { status: 404 });
   const pictures = body.getAll('picture');
   const question = { step: at.searchParams.get('step'), times: JSON.parse(body.get('times')), kits: JSON.parse(body.get('kits')), hint: body.get('hint'), bytes: pictures.reduce((sum, p) => sum + p.size, 0) };
-  line.asked.push(question);
   const seconds = question.bytes / line.speed;
+  if (!line.takes) line.asked.push(question);
   await pause(Math.min(seconds, 240));
   if (seconds > 240) throw new DOMException('hung up', 'AbortError');
   question.arrived = true;
-  return line.on(question) ?? Response.json(ai(question), { headers: { 'x-pitchlens-waited': '1' } });
+  const said = () => line.on(question) ?? Response.json(ai(question), { headers: { 'x-pitchlens-waited': '1' } });
+  if (!line.takes) return said();
+  // Like the site: a question has a name, is worked on once, and the page hears "still working" after 25 seconds.
+  const hash = createHash('sha256').update(questionHead(question.step, question.times, question.kits, question.hint, pictures.map((p) => p.size)));
+  for (const p of pictures) hash.update(Buffer.from(await p.arrayBuffer()));
+  const own = hash.digest('hex');
+  if (!line.kept.has(own) || line.kept.get(own).failed) {
+    line.asked.push(question);
+    const ready = FastDate.now() + line.takes * 1000;
+    const answer = said();
+    const tell = () => (FastDate.now() < ready ? Response.json({ working: true }, { status: 202, headers: { 'x-pitchlens-waited': '1' } }) : answer.clone());
+    line.kept.set(own, tell);
+    realTimeout(() => { tell.failed = !answer.ok; }, (line.takes * 1000) / FASTER);
+  }
+  await pause(Math.min(line.takes, 25));
+  return line.kept.get(own)();
 }
 
 const cache = {};
@@ -69,7 +85,7 @@ const load = (file) => {
 };
 const { watchMatch, paidFor, WatchError } = load('lib/reel/watch.ts');
 const { finalScore } = load('lib/reel/reel.ts');
-const { statRows, unfinished } = load('lib/reel/watched.ts');
+const { questionHead, statRows, unfinished } = load('lib/reel/watched.ts');
 
 /** What really happens. `unseen`: only a closer look shows it, not the first watch. */
 const MATCH = [
@@ -130,7 +146,7 @@ function whole({ watched, moments, kickOff, done, refused }) {
 beforeEach(() => {
   stored.clear();
   video = { broken: () => false, reads: 0, small: 28_000, large: 59_000 };
-  line = { down: () => false, speed: Infinity, asked: [], kept: new Map(), fetched: 0, on: () => null };
+  line = { down: () => false, speed: Infinity, asked: [], kept: new Map(), takes: 0, on: () => null };
 });
 
 test('a whole match comes out as it was: score, sides, numbers, minutes, and a shoot-out that does not count', async () => {
@@ -233,4 +249,49 @@ test('Stop stops, and the next try goes on from there', async () => {
   assert.ok(kept >= 4, `${kept}`);
   line.on = () => null;
   whole(await watch(paid));
+});
+
+for (const [what, code, tries] of [['fails', 'retry', 16], ['has no useful answer', 'unusable', 2]])
+  test(`an AI that ${what} only after a while is not asked for ever`, async () => {
+    line.takes = 40;
+    const bad = (q) => q.step === 'stretch' && q.times[0] === 1050;
+    line.on = (q) => (bad(q) ? Response.json({ code, detail: 'x' }, { status: 502 }) : null);
+    const seen = await watch();
+    const asked = line.asked.filter(bad).length;
+    assert.ok(code === 'unusable' ? asked === tries : asked <= tries, `asked ${asked} times`);
+    assert.deepEqual(seen.watched.missed.map((s) => s.map(Math.round)), [[1050, 1200]]);
+  });
+
+test('what looks like a goal before the first kick-off anybody saw is a question, not nothing', async () => {
+  // Filming began in the middle of a match: the first kick-off seen is the one after a goal.
+  const early = (look) => (q) => {
+    const has = (t) => q.times[0] <= t && q.times.at(-1) >= t;
+    if (q.step === 'stretch') return Response.json({ events: has(100) ? [{ t: 100, kind: 'kick_off', team: 'B', note: 'restart' }] : [], ball: has(20) ? [{ from: 20, to: 38, team: 'A' }] : [] });
+    return q.step === 'look' ? Response.json(has(60) ? look : { what: 'nothing', t: 70, team: 'A', sure: true }) : null;
+  };
+  for (const look of [{ what: 'goal', sure: true }, { what: 'goal', sure: false }, { what: 'earlier_goal', sure: true }]) {
+    line.on = early({ t: 60, team: 'A', ...look });
+    const { moments, kickOff } = await watch(undefined, { loud: Promise.resolve([60]) });
+    assert.equal(kickOff, 100);
+    assert.deepEqual(moments.map((m) => m.kind), ['found'], look.what);
+  }
+  // A shot in the warm-up is still nothing.
+  line.on = early({ t: 60, team: 'A', what: 'shot', sure: true });
+  assert.deepEqual((await watch(undefined, { loud: Promise.resolve([60]) })).moments, []);
+});
+
+test('after the page was loaded again, a slow line does not buy in small pieces what the server has whole', async () => {
+  line.takes = 60;
+  const stop = new AbortController();
+  line.on = () => { if (line.asked.filter((q) => q.step === 'stretch').length >= 4) realTimeout(() => stop.abort(), 5); return null; };
+  const paid = paidFor('again.mp4|1', ['#e5484d', '#3b82f6']);
+  await assert.rejects(watch(paid, { signal: stop.signal }));
+  const sent = line.asked.filter((q) => q.step === 'stretch').length;
+  assert.ok(sent >= 4, `${sent}`);
+  line.on = () => null;
+  line.speed = 20_000;
+  whole(await watch(paid));
+  const looked = line.asked.filter((q) => q.step === 'stretch').flatMap((q) => q.times);
+  assert.equal(new Set(looked).size, looked.length, 'a picture was paid for twice');
+  assert.ok(line.asked.some((q) => q.step === 'stretch' && q.times.length < 60), 'the line was not slow enough for this test');
 });

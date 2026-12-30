@@ -198,6 +198,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     setMakeNext(false);
     setWhose(null);
     turned.current = null;
+    again.current = false;
     held.current = null;
     setHeard(null);
     stopAt.current = null;

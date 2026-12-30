@@ -50,6 +50,8 @@ A request is answered within 25 seconds: with the answer, or with 202, "still wo
 | A weak signal | Questions get smaller, so that each is sent in about a minute, and fewer go out at once |
 | The phone takes the video decoder away (locked, another app) | The page notices that even a picture it could read before is gone, and waits until it is back. Only when that one can be read is a spot in the file called damaged |
 | The AI has no usable answer to a question | It is asked once more. Then the rest goes on without it, and only a tap asks it again |
+| The AI fails again and again on one question, quickly or slowly | After four failures the others go first. After three rounds without any success the page says which part is missing |
+| The page is loaded again on a slow line | It first asks whether the server has the whole question, and only then cuts it into smaller ones. A small one that was under way at that moment may be paid for again |
 | The same video in two tabs | One watches, the other says so |
 | The credit runs out | The page says so and stops. The self-test is made again, also if it was good before |
 
@@ -58,12 +60,14 @@ whether it came from another one.
 
 ## How its answers become a score
 
-`watched.ts` puts them together. Three rules decide the hard cases:
+`watched.ts` puts them together. Four rules decide the hard cases:
 
 - **The score never rests on a guess.** A goal the AI is not sure of, one nobody has looked at closely, or one that two
   looks give to different teams is a question to the person. The highlights do not wait for the answer.
 - **No goal disappears without a word.** The one exception is a doubtful goal up to 40 seconds after a certain one of the
   same team with no kick-off in between: that is the same goal, celebrated or replayed.
+- **What looks like a goal before the first kick-off is always a question.** It may be a warm-up, or filming may have begun
+  in the middle of the match.
 - **A sign of a goal is followed up.** Players celebrating, or a kick-off that no known goal explains, sends the AI
   looking at the time before it.
 
