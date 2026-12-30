@@ -41,6 +41,7 @@ import {
   subscribeUploads,
   uploadsVersion,
 } from "@/lib/review/uploadStore";
+import { useEarlyChoice } from "@/lib/hooks/useEarlyChoice";
 import { wakeLockSupported } from "@/lib/wakeLock";
 import { etaSeconds, formatBytes, minutesAt10Mbit, percentLabel } from "@/lib/review/uploadProgress";
 
@@ -52,6 +53,7 @@ function megabytes(bytes: number) {
 }
 
 export function VisionUpload({ onManual }: { onManual: () => void }) {
+  useEarlyChoice();
   const router = useRouter();
   const [file, setFile] = useState<File | null>(null);
   const [source, setSource] = useState<"file" | "youtube">("file");
