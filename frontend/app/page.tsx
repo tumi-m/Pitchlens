@@ -8,7 +8,7 @@ export default function HomePage() {
   const steps = [
     ["Choose your video", "Any match video on your phone or laptop, however long. It stays on your device, so a 3 GB recording is never uploaded."],
     ai
-      ? ["Let AI watch it", "One tap. It finds the goals, shots, saves and corners, and asks you only when it is not sure."]
+      ? ["Let AI watch it", "It finds the goals, shots, saves and corners, makes the highlights, and asks you only when it is not sure."]
       : ["Check the moments", "The loud moments are found for you. Say which were goals, and the score keeps itself."],
     ["Share it", "One video with the score on screen, sized for WhatsApp and Instagram."],
   ];

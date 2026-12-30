@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
@@ -50,7 +51,7 @@ Doubtful goals and shots belong in the list, because each is looked at again mor
 Then give the spells in which one team clearly has the ball. Leave out times when the ball is out of play or you cannot tell. Use only times between the first and the last picture. Warm-ups, breaks and pictures without play have no events and no spells. In a penalty shoot-out after the match, list every kick as a penalty.`;
   return `${who}
 
-These pictures show one moment closely, followed by a few later ones that show what it led to. Someone who watched quickly noted: "${hint}". That note may be wrong.
+These pictures show one moment and what it led to. Someone who watched quickly noted: "${hint}". That note may be wrong.
 
 Decide what happened at this moment:
 - goal: it goes in during these pictures
@@ -59,23 +60,36 @@ Decide what happened at this moment:
 - save: the goalkeeper stopped an attempt
 - nothing: none of these
 
+A save and a miss look alike when the ball goes out beside the goal. Then go by how play restarts in the later pictures: with a corner, the goalkeeper got a hand to it or a defender blocked it; with a goal kick, it missed.
+
+A half begins with a kick-off too: warm-ups, breaks and teams lining up for the start of a half are nothing.
+
 Set "sure" to true for a goal only if you see the ball in the net, or if the players' reaction and the restart leave no other explanation.`;
 }
 
 /**
- * A question without an answer. `code` tells the page what to do: "off" (no question will be answered), "unusable"
- * (this one never will be), "retry" (ask again, after `wait` seconds if given). `said`: the AI's own words about the
- * way it was asked, which never hold anything of the match or the account's key.
+ * A question without an answer. `code` tells the page what to do: "off" (no question will be answered), "full" (none
+ * for a while), "unusable" (this one never will be), "retry" (ask again, after `wait` seconds if given). Only an
+ * "unusable" answer may have cost money. `said`: the AI's own words about the way it was asked, which never hold
+ * anything of the match or the account's key.
  */
 export class NoAnswer extends Error {
-  constructor(readonly status: number, message: string, readonly code: "off" | "unusable" | "retry", readonly wait?: number, readonly said?: string) {
+  constructor(readonly status: number, message: string, readonly code: "off" | "full" | "unusable" | "retry", readonly wait?: number, readonly said?: string) {
     super(message);
   }
 }
 
+/** Changes with the way questions are asked, so that answers to an older way are not taken for answers to this one. */
+export const ASKED_LIKE_THIS = createHash("sha256")
+  .update(JSON.stringify([MODEL, RULES, Object.keys(ANSWERS).map((step) => [question(step as Step, ["", ""], "x"), z.toJSONSchema(ANSWERS[step as Step])])]))
+  .digest("hex").slice(0, 12);
+
 /** Why no question will be answered at all, or null if asking again can help. It says what the owner has to do. */
 function closed(e: InstanceType<typeof Anthropic.APIError>): string | null {
-  const code = (e.error as { error?: { details?: { error_code?: string } } } | undefined)?.error?.details?.error_code ?? "";
+  const theirs = (e.error as { error?: { type?: string; details?: { error_code?: string } } } | undefined)?.error;
+  // A machine on the way can refuse too, in its own words. That says nothing about the account.
+  if (typeof theirs?.type !== "string") return null;
+  const code = theirs.details?.error_code ?? "";
   const says = (words: RegExp) => e.status === 400 && words.test(e.message);
   if (/spend_limit_reached$/.test(code) || says(/usage limits/i))
     return "The monthly spending limit of this site's AI account is used up. The owner can raise it in the Anthropic Console.";
@@ -83,8 +97,8 @@ function closed(e: InstanceType<typeof Anthropic.APIError>): string | null {
   if (e.status === 401) return KEY_REFUSED;
   if (e.status === 403 || e.status === 404 || says(/retention/i))
     return "This site's AI account may not use this AI model. The owner has to check the key's workspace and its data retention in the Anthropic Console.";
-  // Only a picture is worth going on without. Anything else would be refused for every question.
-  if (e.status === 400 && !/image|media/i.test(`${code} ${e.message}`))
+  // Only a picture, or too many of them, is worth going on without. Anything else would be refused for every question.
+  if (e.status === 400 && !/image|media|too long/i.test(`${code} ${e.message}`))
     return "The AI refused this site's question. The owner can find the reason in the log on Vercel.";
   return null;
 }
@@ -93,42 +107,47 @@ const KEY_REFUSED = "This site's AI key was not accepted. The owner has to check
 
 type Question = { step: Step; pictures: Buffer[]; times: number[]; kits: [string, string]; hint: string };
 /** Puts one question to the AI. Throws `NoAnswer` when there is none. */
-export async function askAI({ step, pictures, times, kits, hint }: Question, { signal, timeout = 240_000 }: { signal?: AbortSignal; timeout?: number } = {}) {
+export async function askAI({ step, pictures, times, kits, hint }: Question, timeout: number) {
   const apiKey = process.env.ANTHROPIC_API_KEY!.trim();
   // Curly quotes or a space from a notes app: such a key cannot even be sent.
   if (!/^[\x21-\x7e]+$/.test(apiKey)) throw new NoAnswer(503, KEY_REFUSED, "off");
+  const format = betaZodOutputFormat(ANSWERS[step] as z.ZodType);
+  const began = Date.now();
+  // What a match really costs shows up in the hosting log; nothing about the match does.
+  const log = (end: string, usage?: { input_tokens: number; output_tokens: number }) =>
+    console.info(JSON.stringify({ watch: step, end, pictures: pictures.length, seconds: Math.round((Date.now() - began) / 1000), in: usage?.input_tokens, out: usage?.output_tokens }));
   try {
     // The browser asks again where that makes sense. Doing it here would keep it from hearing why.
     const client = new Anthropic({ apiKey, timeout, maxRetries: 0 });
-    const answer = await client.beta.messages.parse(
-      {
-        model: MODEL,
-        max_tokens: 16_000,
-        betas: ["server-side-fallback-2026-07-01"],
-        fallbacks: "default",
-        system: RULES,
-        output_config: { effort: step === "look" ? "medium" : "low", format: betaZodOutputFormat(ANSWERS[step] as z.ZodType) },
-        messages: [
-          {
-            role: "user",
-            content: [
-              ...pictures.flatMap((p, i) => [
-                { type: "text" as const, text: `${times[i].toFixed(1)} s` },
-                { type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: p.toString("base64") } },
-              ]),
-              { type: "text", text: question(step, kits, hint) },
-            ],
-          },
-        ],
-      },
-      { signal },
-    );
-    // What a match really costs shows up in the hosting log; nothing about the match does.
-    console.info("watch", step, pictures.length, answer.usage.input_tokens, answer.usage.output_tokens);
-    if (answer.stop_reason !== "end_turn" || !answer.parsed_output) throw new NoAnswer(502, "The AI gave no usable answer.", "unusable");
-    return answer.parsed_output;
+    const answer = await client.beta.messages.create({
+      model: MODEL,
+      max_tokens: 16_000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      system: RULES,
+      output_config: { effort: step === "look" ? "medium" : "low", format },
+      messages: [
+        {
+          role: "user",
+          content: [
+            ...pictures.flatMap((p, i) => [
+              { type: "text" as const, text: `${times[i].toFixed(1)} s` },
+              { type: "image" as const, source: { type: "base64" as const, media_type: "image/jpeg" as const, data: p.toString("base64") } },
+            ]),
+            { type: "text", text: question(step, kits, hint) },
+          ],
+        },
+      ],
+    });
+    log(answer.stop_reason ?? "", answer.usage);
+    const text = answer.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+    try {
+      if (answer.stop_reason === "end_turn") return format.parse(text);
+    } catch {} // The reason would quote the AI, so it is not logged.
+    throw new NoAnswer(502, "The AI gave no usable answer.", "unusable");
   } catch (e) {
-    if (e instanceof NoAnswer || signal?.aborted) throw e;
+    if (e instanceof NoAnswer) throw e;
+    log(e instanceof Anthropic.APIError ? `${e.status ?? e.constructor.name}` : "failed");
     const said = e instanceof Anthropic.BadRequestError ? e.message.slice(0, 300) : undefined;
     const shut = e instanceof Anthropic.APIError && closed(e);
     if (shut) {
@@ -142,8 +161,8 @@ export async function askAI({ step, pictures, times, kits, hint }: Question, { s
       throw new NoAnswer(422, "The AI could not read these pictures.", "unusable", undefined, said);
     }
     console.error("watch:", e instanceof Error ? e.message : e);
-    // Paid for, but too slow or not in the shape asked for: asking the same again and again would only cost more.
-    if (!(e instanceof Anthropic.APIError) || e instanceof Anthropic.APIConnectionTimeoutError) throw new NoAnswer(502, "The AI gave no usable answer.", "unusable");
+    // It was at it when the line broke, or too slow. Probably paid for: asking the same again and again would only cost more.
+    if (e instanceof Anthropic.APIConnectionError && Date.now() - began > 20_000) throw new NoAnswer(502, "The AI gave no usable answer.", "unusable");
     throw new NoAnswer(502, "The AI could not be reached.", "retry");
   }
 }

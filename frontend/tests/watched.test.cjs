@@ -10,7 +10,8 @@ const compile = (file, extra = {}) => {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exports = {};
-  vm.runInNewContext(code, { exports, ...extra });
+  const require = (name) => compile(path.join(path.dirname(file), `${name}.ts`));
+  vm.runInNewContext(code, { exports, require, ...extra });
   return exports;
 };
 const W = compile('lib/reel/watched.ts');
@@ -71,6 +72,16 @@ test('only a goal the AI is sure of reaches the score; a save belongs to the goa
   ]), [['goal', 1, 100], ['found', 0, 400], ['save', 1, 600]]);
 });
 
+test('a doubtful goal just after a sure one of the same team is that goal again', () => {
+  assert.deepEqual(told([goal(100), goal(130, { sure: false })]), [['goal', 0, 100]]);
+  // Another team, a restart in between, or more time: that may be a goal of its own.
+  assert.deepEqual(told([goal(100), goal(130, { sure: false, team: 1 })]), [['goal', 0, 100], ['found', 1, 130]]);
+  assert.deepEqual(told([goal(100), goal(130, { sure: false })], [120]), [['goal', 0, 100], ['found', 0, 130]]);
+  assert.deepEqual(told([goal(100), goal(145, { sure: false })]), [['goal', 0, 100], ['found', 0, 145]]);
+  // One that was seen going in stays.
+  assert.deepEqual(told([goal(100), goal(130)]), [['goal', 0, 100], ['goal', 0, 130]]);
+});
+
 test('one goal seen from two looks counts once, at the time seen best', () => {
   assert.deepEqual(told([
     goal(120, { team: 1, off: 20 }), goal(108, { team: 1 }),
@@ -86,6 +97,7 @@ test('two goals soon after each other are two; without a kick-off in between, a 
 test('the walk back after a goal is not another goal, but it can reveal one', () => {
   assert.deepEqual(told([goal(100), trace(140)]), [['goal', 0, 100]]);
   assert.deepEqual(told([trace(530), trace(485)]), [['found', 0, 485]]);
+  assert.deepEqual(told([trace(0)]), []); // the goal was before the video began: there is nothing to show
   // A kick-off since the known goal: this is the celebration of another one.
   assert.deepEqual(told([goal(100), trace(170)], [130]), [['goal', 0, 100], ['found', 0, 170]]);
   assert.equal(plain(W.momentsFrom([trace(500)], [], id))[0].after, true);
@@ -153,9 +165,9 @@ test('minutes count from the first kick-off, unless the match was already under 
 });
 
 test('turning the teams round turns everything', () => {
-  const watched = W.summarise([{ events: [seen(10, 'corner')], ball: [{ from: 0, to: 60, team: 0 }] }], 1);
+  const watched = W.summarise([{ events: [seen(10, 'corner'), seen(30, 'free_kick', 1), seen(60, 'free_kick', 1)], ball: [{ from: 0, to: 60, team: 0 }] }], 1);
   const turned = plain(W.flip(watched, [{ id: 'a', kind: 'goal', side: 0, t: 1, player: '' }]));
-  assert.deepEqual([turned.watched.ball, turned.watched.corners, turned.moments[0].side], [[0, 60], [0, 1], 1]);
+  assert.deepEqual([turned.watched.ball, turned.watched.corners, turned.watched.freeKicks, turned.moments[0].side], [[0, 60], [0, 1], [2, 0], 1]);
 });
 
 test('the numbers follow the moments, so a correction corrects them', () => {
@@ -173,6 +185,89 @@ test('the numbers follow the moments, so a correction corrects them', () => {
 test('possession is left out when hardly any of the ball was seen', () => {
   const watched = W.summarise([{ events: [], ball: [{ from: 0, to: 30, team: 0 }] }], 1);
   assert.ok(!W.statRows(watched, []).some((r) => r.label === 'Possession'));
+  // Ten minutes of forty: too little to say who had it in the others.
+  const of = (...ball) => plain(W.summarise([{ events: [], ball }], 1, [], 2400).ball);
+  assert.deepEqual(of({ from: 0, to: 600, team: 0 }), [0, 0]);
+  assert.deepEqual(of({ from: 0, to: 600, team: 0 }, { from: 600, to: 1000, team: 1 }), [600, 400]);
+  // A second is only counted once.
+  assert.deepEqual(of({ from: 0, to: 600, team: 0 }, { from: 300, to: 500, team: 0 }, { from: 550, to: 1000, team: 1 }), [600, 400]);
+  // One team without the ball for a whole match: that is not what happened.
+  assert.ok(!W.statRows(W.summarise([{ events: [], ball: [{ from: 0, to: 1000, team: 0 }] }], 1, [], 2400), []).some((r) => r.label === 'Possession'));
+});
+
+test('a possible goal nobody has looked at is asked about, however close to another one', () => {
+  const unseen = (t, more) => goal(t, { sure: false, unseen: true, off: undefined, ...more });
+  assert.deepEqual(told([goal(600), unseen(636)]), [['goal', 0, 600], ['found', 0, 636]]);
+  assert.deepEqual(told([goal(620, { off: 20 }), unseen(636)]), [['goal', 0, 620], ['found', 0, 636]]);
+  // The same goal, seen from another look.
+  assert.deepEqual(told([goal(630), unseen(636)]), [['goal', 0, 630]]);
+  // A shot seen there does not answer whether there was a goal.
+  assert.deepEqual(told([unseen(636), { what: 'shot', t: 620, team: 0, sure: true, off: 0 }]), [['chance', 0, 620], ['found', 0, 636]]);
+  // The clip starts early enough to show it.
+  assert.equal(plain(W.momentsFrom([unseen(636)], [], id))[0].after, true);
+});
+
+test('when two looks do not agree whose goal it was, a person says', () => {
+  assert.deepEqual(told([goal(100), goal(104, { team: 1, off: 3 })]), [['found', 0, 100]]);
+  assert.deepEqual(told([goal(100), goal(104, { team: 1, sure: false })]), [['goal', 0, 100]]);
+});
+
+test('a goal of the other team is not taken for the end of the celebrations', () => {
+  const theirs = { ...trace(380), team: 1 };
+  assert.deepEqual(told([goal(300), theirs], [400]), [['goal', 0, 300], ['found', 1, 380]]);
+  assert.deepEqual(sought([goal(300), theirs], [400]), [380]);
+  assert.deepEqual(told([goal(300), { ...theirs, sure: false }], [400]), [['goal', 0, 300]]);
+  // Soon after a goal, who is celebrating is easily mistaken.
+  assert.deepEqual(told([goal(300), { ...theirs, t: 330 }]), [['goal', 0, 300]]);
+});
+
+test('a goal seen only from afar is looked at again, and counts at its real time', () => {
+  const far = goal(130, { look: 100, off: 30 });
+  const [again] = plain(W.searches([far], []));
+  assert.deepEqual([again.t, again.goal, again.spread], [127, true, undefined]);
+  assert.deepEqual(plain(W.searches([far, goal(121, { look: 127, off: 6 })], [])).length, 1); // still not close
+  assert.deepEqual(plain(W.searches([far, goal(123, { look: 127, off: 4 })], [])), []);
+  assert.deepEqual(told([far, goal(123, { look: 127, off: 4 })]), [['goal', 0, 123]]);
+  // Seen from close up there was none: a person says. And without a closer look nobody knows quite when it went in.
+  assert.deepEqual(told([far, { what: 'nothing', t: 127, team: 0, sure: true, look: 127, off: 0 }]), [['found', 0, 130]]);
+  assert.equal(plain(W.momentsFrom([far], [], id))[0].after, true);
+});
+
+test('one shot seen from two looks counts once', () => {
+  const shot = (t, off, more) => ({ what: 'shot', t, team: 0, sure: true, off, ...more });
+  assert.deepEqual(told([shot(112, 12), shot(121, 0)]), [['chance', 0, 121]]);
+  assert.deepEqual(told([shot(112, 12, { team: 1 }), shot(121, 0)]), [['chance', 1, 112], ['chance', 0, 121]]);
+  assert.deepEqual(told([shot(112, 1), shot(121, 0)]), [['chance', 0, 112], ['chance', 0, 121]]);
+});
+
+test('the kick-off that begins the match gives no goal away', () => {
+  const at = (kickOffs, start) => plain(W.searches([], kickOffs, start)).map((c) => c.sign);
+  assert.deepEqual(at([300, 900], 300), [900]);
+  assert.match(plain(W.searches([], [900]))[0].note, /or a half began/);
+});
+
+test('however many shots there are, no goal falls off the end', () => {
+  const found = [...Array.from({ length: 30 }, (_, i) => m('chance', 10 + i * 20)), m('save', 650), m('found', 700), m('goal', 800)];
+  const kept = plain(W.merge([], [], found, [], 5)).moments;
+  assert.deepEqual(kept.map((x) => [x.kind, x.t]), [['chance', 10], ['chance', 30], ['save', 650], ['found', 700], ['goal', 800]]);
+});
+
+test('a goal a person confirmed before it was looked at does not count twice afterwards', () => {
+  const asked = m('found', 300, { after: true });
+  const answered = { ...asked, kind: 'goal' };
+  assert.deepEqual(merged([answered], [asked], [m('goal', 280)]), [['goal', 280]]);
+  // The one before it was on the page already: the answer was not about that.
+  const known = m('goal', 230);
+  assert.deepEqual(merged([known, answered], [known, asked], [m('goal', 230), m('goal', 285)]), [['goal', 285], ['goal', 230]]);
+  assert.deepEqual(merged([known, answered], [known, asked], [m('goal', 230)]), [['goal', 300], ['goal', 230]]);
+  // They saw the whole half minute and there was none.
+  assert.deepEqual(merged([], [asked], [m('goal', 280), m('chance', 285), m('goal', 250)]), [['goal', 250], ['chance', 285]]);
+});
+
+test('what a person removed or changed stays that way', () => {
+  const [gone, turned, named] = [m('goal', 100), m('goal', 200), m('chance', 300)];
+  const out = plain(W.merge([{ ...turned, side: 1 }, { ...named, player: 'Sam' }], [gone, turned, named], [m('goal', 101), m('goal', 201), m('chance', 301), m('save', 400, { side: 1 })], [])).moments;
+  assert.deepEqual(out.map((x) => [x.kind, x.side, x.t, x.player]), [['goal', 1, 200, ''], ['chance', 0, 300, 'Sam'], ['save', 1, 400, '']]);
 });
 
 test('listening finds shouts, not single bangs, in quiet and in noisy recordings', () => {

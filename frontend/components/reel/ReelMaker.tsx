@@ -9,7 +9,8 @@ import {
   type Moment, type MomentKind, type ReelMatch, type Side,
 } from "@/lib/reel/reel";
 import { CannotListen, listenForMoments } from "@/lib/reel/listen";
-import { WatchError, keepPaid, megabytesToSend, paidFor, watchMatch, type KitsSeen, type WatchResult } from "@/lib/reel/watch";
+import { holdVideo, inSight, metered } from "@/lib/reel/device";
+import { WatchError, carriesOn, halfWatched, keepPaid, megabytesToSend, paidFor, watchMatch, type KitsSeen, type WatchResult } from "@/lib/reel/watch";
 import { flip, merge, unfinished, type Watched } from "@/lib/reel/watched";
 import { holdWakeLock } from "@/lib/wakeLock";
 import { Checker } from "./Checker";
@@ -57,7 +58,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
   const [watched, setWatched] = useState<Watched | undefined>();
   const [code, setCode] = useState("");
   const [askCode, setAskCode] = useState(false);
-  /** After the AI has watched, the highlights make themselves as soon as nothing is left to answer. */
+  /** After the AI has watched, the highlights make themselves: at once, and again when the last question is answered. */
   const [makeNext, setMakeNext] = useState(false);
   /** The kits the AI saw, while the person still has to say whose is whose; then their answer. */
   const [whose, setWhose] = useState<KitsSeen | null>(null);
@@ -108,6 +109,8 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     original: JSON.stringify(clips.map((c) => [c.from, c.to])),
   };
   const outdated = !!reel && reel.made !== contents[reel.quality];
+  /** What the video being made will show. */
+  const underWay = useRef<{ quality: ReelQuality; made: string } | null>(null);
 
   useEffect(() => () => { if (url) URL.revokeObjectURL(url); }, [url]);
   useEffect(() => () => { if (reel) URL.revokeObjectURL(reel.url); }, [reel]);
@@ -149,6 +152,8 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     void check();
     return () => { here = false; clearTimeout(timer); stop(); };
   }, [ai]);
+  const [half, setHalf] = useState<string[]>([]);
+  useEffect(() => { if (!file) setHalf(halfWatched()); }, [file]);
   // Better known now than after choosing a video.
   useEffect(() => {
     if (!canWatch) return;
@@ -318,21 +323,39 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
       if (called[0] && called[1] && called[0] !== called[1]) setTeams(called);
       setKickOff(kickOff || seen.kickOff);
     }
-    // Highlights must not come out by themselves while part of the match was not seen.
-    const all = !found.watched.missed?.length && !found.watched.unread?.length && !found.watched.unlooked?.some((u) => !u.goal);
-    setMakeNext(all && merged.moments.length > 0);
+    // Not by themselves while watching on can still find something: then there is a button for that.
+    setMakeNext(seen.done && merged.moments.length > 0);
+    const doubt = merged.moments.some((m) => m.kind === "found");
+    const all = seen.done && !found.watched.missed?.length && !found.watched.unread?.length;
     setStatus(
       !all ? "The AI has watched most of your match."
-        : merged.moments.some((m) => m.kind === "found") ? "The AI has watched your match. Check what it was not sure of."
+        : doubt ? "The AI has watched your match and is making your highlights. It was not sure of everything."
         : merged.moments.length ? "The AI has watched your match." : "The AI has watched your match and saw no goals or shots.",
     );
   }
   // The names and tags may change while the AI watches: finish with how they are now.
-  const latest = useRef({ crossed, finish });
-  useEffect(() => { latest.current = { crossed, finish }; });
+  const latest = useRef({ crossed, finish, question });
+  useEffect(() => { latest.current = { crossed, finish, question }; });
+
+  // Whoever has entered the code on this device before only has to choose the video. Once per video: Stop means stop.
+  // Not on mobile data, which costs money too, and not in the middle of something else: then there is the button.
+  const begun = useRef<File | null>(null);
+  useEffect(() => {
+    if (!canWatch || trouble || !file || !duration || begun.current === file) return;
+    begun.current = file;
+    if (watched && !more) setMakeNext(moments.length > 0); // back for the video of a match it has already seen
+    else if (!askCode && !metered() && !playing && !now && !toolsOpen && (watched || !moments.length) && carriesOn(paidFor(reelKey(file), colours))) void watchForMe();
+  });
+  // Once nothing is left to ask, the highlights get the score: whether the last goal was settled by its question, in the
+  // list, or by removing it.
+  const scored = useRef<{ file: File | null; known: boolean }>({ file: null, known: true });
+  useEffect(() => {
+    if (watched && known && !watch && scored.current.file === file && !scored.current.known && moments.length) setMakeNext(true);
+    scored.current = { file, known };
+  }, [file, known, watched, watch, moments.length]);
 
   /** One tap: the AI watches, the score and stats fill in, and the highlights are made. */
-  async function watchForMe() {
+  async function watchForMe(tapped = false) {
     if (!file || !duration || watching.current) return;
     const clean = cleanAccessCode(code);
     if (!clean || !setVisionAccessCode(clean)) {
@@ -350,9 +373,12 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     setWatch({ done: 0, doing: "Getting ready" });
     setToolsOpen(false); // what comes next belongs in sight
     const paid = paidFor(reelKey(file), colours);
+    if (tapped) paid.hopeless = []; // whoever asks for it gets another try
     turned.current = (watched && paid.flipped) ?? null; // the rest goes the way round of what is already there
     loud.current = listenForMoments(file, duration, { signal: controller.signal }).catch(() => []);
     try {
+      const free = await holdVideo(reelKey(file), controller.signal);
+      if (!free) throw new WatchError("Another tab of this browser is already watching this video. Go on there, or close it and tap again.");
       const seen = await watchMatch(file, duration, {
         code: clean,
         paid,
@@ -372,6 +398,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
       setWhose(null);
       refusedBy(e);
     } finally {
+      controller.abort(); // also lets go of the video for other tabs
       if (watching.current === controller) {
         watching.current = null;
         setWatch(null);
@@ -443,7 +470,9 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
       stopAt.current = null;
       player.current?.pause();
       const left = kind !== null || moments.length > 1;
-      setStatus(!left ? "Nothing left to show. Add a moment yourself." : makeNext ? "All checked. Making your highlights." : "All checked. Make your highlights.");
+      // The score is known then, unless part of the match is still to be watched. The possible goal just answered is not.
+      const itself = !!watched && !missed.length && !unread.length && !watched.unlooked?.some((u) => !u.goal);
+      setStatus(!left ? "Nothing left to show. Add a moment yourself." : itself ? "All checked. Making your highlights with the score." : "All checked. Make your highlights.");
     }
   }
 
@@ -494,10 +523,10 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     if (!file || building.current) return;
     const controller = new AbortController();
     building.current = controller;
-    player.current?.pause();
+    underWay.current = { quality, made: contents[quality] };
+    if (!question || tapped) player.current?.pause(); // the clip a question is about plays on
     setError(null);
-    setReel(null);
-    setProgress(0);
+    setProgress(0); // the one before stays on the page until this one is there
     setBelow(tapped);
     try {
       const made = await cutReel(file, clips, match, quality, {
@@ -513,10 +542,17 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
         quality,
         made: contents[quality],
       });
-      setStatus("Your highlights are ready.");
+      again.current = false;
+      setStatus(latest.current.question ? "Your highlights are ready. Answer the question and they get the score too." : "Your highlights are ready.");
       if (tapped) requestAnimationFrame(() => results.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     } catch (e) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && watched && !tapped && !again.current && !(e instanceof ReelError)) {
+        // Nobody was watching: a phone that was locked or showed another app takes the encoder away. Once more, when it is back.
+        console.warn(e);
+        again.current = true;
+        await inSight(controller.signal);
+        if (!controller.signal.aborted) setMakeNext(true);
+      } else if (!controller.signal.aborted) {
         console.error(e);
         // Said where the progress was: nobody looks below the list for a video that made itself.
         const by = watched && !tapped ? "video" : "make";
@@ -531,12 +567,21 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
       }
     } finally {
       if (building.current === controller) building.current = null;
+      underWay.current = null;
       setProgress(null);
     }
   }
+  /** The making has failed once by itself. */
+  const again = useRef(false);
 
   useEffect(() => {
-    if (!makeNext || !known || progress !== null) return;
+    if (!makeNext) return;
+    if (progress !== null) {
+      // What is being made is no longer what is wanted: finishing it would only keep people waiting.
+      if (underWay.current?.made === contents.share) setMakeNext(false);
+      else if (underWay.current?.quality === "share") building.current?.abort();
+      return;
+    }
     setMakeNext(false);
     if (clips.length) void build("share");
   });
@@ -594,9 +639,14 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
                 : "Pitchlens finds the loud moments for you. Say which were goals and get one short video with the score on screen, ready for the team chat."}
             </p>
             {picker("Choose match video", "pitch-button-primary w-full sm:w-auto py-4 px-10 text-lg")}
+            {can && half.length > 0 && (
+              <p className="text-sm max-w-lg">
+                The AI has not finished <span className="font-semibold break-all">{half[0]}</span>. Choose it again and it carries on where it stopped.
+              </p>
+            )}
             <p className="text-sm text-pitch-muted max-w-lg">
               {can
-                ? "Any length. The video stays on this device; the AI gets small pictures from it, and only when you ask."
+                ? "Any length. The video stays on this device; only small pictures from it go to the AI."
                 : "Free, any length. The video stays on this device: nothing is uploaded, so it uses no data."}
             </p>
             {noAnswer}
@@ -666,7 +716,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     </>
   );
   const offer = !watch && !whose && (watched ? partial : can) && (
-    <form className="rounded-xl bg-white/5 p-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void watchForMe(); }}>
+    <form className="rounded-xl bg-white/5 p-4 space-y-3" onSubmit={(e) => { e.preventDefault(); void watchForMe(true); }}>
       {missed.length > 0 ? (
         <p>The AI has not seen <span className="font-semibold tabular-nums">{spans(missed)}</span> yet, so the score may miss goals.</p>
       ) : unlooked > 0 && (
@@ -703,7 +753,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
       ) : (
         <p className="text-sm text-pitch-muted">
           AI finds the goals, shots, saves and possession, then makes your highlights. It sends about {megabytesToSend(duration)} MB of
-          small pictures to Anthropic&apos;s AI; the video stays here. Only use footage you may share.
+          small pictures to Anthropic&apos;s AI{metered() && ", and you are on mobile data"}; the video stays here. Only use footage you may share.
         </p>
       )}
     </form>
@@ -734,7 +784,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
   const ready = reel && (
     <div ref={results} className="space-y-3 scroll-mt-24" data-testid="reel-ready">
       <video src={reel.url} controls playsInline className="w-full rounded-xl bg-black" aria-label="Your highlights" />
-      {outdated && <p className="text-sm text-amber-200">This video is from before your last changes. Make it again to update it.</p>}
+      {outdated && <p className="text-sm text-amber-200">This video is from before your last changes. {progress !== null ? "The new one is on its way." : "Make it again to update it."}</p>}
       {!reel.hasSound && <p className="text-xs text-pitch-muted">No sound: this recording has none that can be copied.</p>}
       <div className="grid grid-cols-2 gap-2">
         {canShare && (
@@ -818,7 +868,10 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
               </div>
               <progress className="w-full accent-green-500" value={watch.done} max={1} aria-label="Watching" />
               <div className="flex items-center justify-between gap-3">
-                <p className="text-sm text-pitch-muted">Keep this page open. The highlights follow by themselves.</p>
+                <p className="text-sm text-pitch-muted">
+                  Keep this page open. The highlights follow by themselves. About {megabytesToSend(duration)} MB of small pictures go to
+                  Anthropic&apos;s AI; the video stays here. Only use footage you may share.
+                </p>
                 <button className="pitch-button-ghost min-h-11 px-3 text-sm" onClick={() => { watching.current?.abort(); watching.current = null; setWatch(null); setWhose(null); }}>Stop</button>
               </div>
             </div>
@@ -840,6 +893,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
               left={toCheck.length}
               teams={names}
               colours={colours}
+              meanwhile={makeNext || progress !== null}
               onAnswer={(kind, to) => answer(toCheck[0], kind, to)}
               onAgain={() => show(toCheck[0])}
             />
@@ -856,7 +910,8 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
 
       <aside className="space-y-5 min-w-0">
         {/* After the AI has watched, what it made comes first. */}
-        {watched && (progress !== null ? !below && making : ready)}
+        {watched && progress !== null && !below && making}
+        {watched && ready}
         {full && (
           <Scoreboard
             teams={teams}
@@ -918,7 +973,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
         )}
         {alert("make")}
 
-        {!watched && ready}
+        {!watched && progress === null && ready}
         {known && (hasGoal || reel) && <Poster match={match} onError={(text) => (text ? fail(text, "make") : setError(null))} />}
         {picker("Choose another video", "pitch-button-ghost w-full")}
       </aside>

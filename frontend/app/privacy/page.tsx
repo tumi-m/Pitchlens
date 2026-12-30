@@ -18,7 +18,7 @@ const PROCESSORS: [string, string][] = [
   ["Roboflow", "Only when you choose AI frame inspection in manual review: six sample frames from your video, to detect players and the ball."],
   [
     "Anthropic",
-    "Only when you tap “Watch the match for me” in highlights: small pictures from your video, to find the goals, shots and possession. The video and its sound are not sent, and Pitchlens does not store the pictures. Anthropic may keep them for up to 30 days.",
+    "When AI watches a match in highlights: small pictures from your video, to find the goals, shots and possession. The first time it starts with your tap; after that, on a device that keeps the access code, as soon as you choose a video. The video and its sound are not sent. Pitchlens does not store the pictures; it keeps the AI’s answers, which are only text, for one day, so that a lost connection loses nothing. Anthropic may keep the pictures for up to 30 days.",
   ],
   ["Paystack", "At checkout: your email address and payment details. Card details are entered with Paystack, never on Pitchlens."],
   ["Firebase", "Only when sign-in is set up on this site: your email address, name and photo, for your account."],
