@@ -16,6 +16,8 @@ loses its signal long before that.
 4. **Nobody spends the owner's money on matches without the access code**, and a question cannot cost more than the
    page's largest one (`MAX_SQUARES`). The self-test (`/api/watch/test`) is open to everybody: about two cents a day, a
    little more after a new deployment or if several copies of the site start at the same moment.
+   The page sends the code as `x-pitchlens-access`. The owner's own tools may send it as `x-pitchlens-key`, from a store
+   of secrets that never shows it; wrong ones count as guesses just the same.
 5. **`WATCH_CALLS_PER_HOUR` holds for each running copy of the site.** It is a brake. The firm limit is the spend limit
    in the Anthropic Console.
 6. **Every question leaves one line in the log**: kind, number of pictures, how it ended, seconds, tokens. Never
