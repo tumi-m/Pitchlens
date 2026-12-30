@@ -5,8 +5,18 @@ const http = require('node:http');
 const path = require('node:path');
 const ts = require('typescript');
 
-/** Like the real one: a result is kept, a failure is not. */
-const unstable_cache = (work) => { let kept; return async () => (kept ??= { value: await work() }).value; };
+/** Like the real one: kept per question, an old entry is served first, and a failure behind it is swallowed. */
+const unstable_cache = (work, _name, { revalidate }) => {
+  const kept = new Map();
+  return async (...about) => {
+    const key = JSON.stringify(about);
+    const run = async () => { const value = await work(...about); kept.set(key, { value, at: Date.now() }); return value; };
+    const old = kept.get(key);
+    if (!old) return run();
+    if (Date.now() - old.at > revalidate * 1000) void run().catch(() => {});
+    return old.value;
+  };
+};
 /** Loads the real route, the real SDK and the real answer shapes; only the AI's own server is a stand-in. */
 function load(file) {
   const code = ts.transpileModule(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), {
@@ -208,9 +218,38 @@ test('a test that was partly paid for is not repeated every minute', async (t) =
   const ask = await tester();
   assert.equal((await ask()).works, false);
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 120_000 });
-  const again = await ask();
-  assert.equal(again.said.includes('not supported'), true);
+  assert.match((await ask()).said, /not supported/);
   assert.equal(asked.length, 3);
+  // Put right, it does not go on saying so.
+  reply = byStep();
+  t.mock.timers.setTime(Date.now() + 3_600_000);
+  assert.equal((await ask()).works, true);
+});
+
+test('credit that runs out later is noticed, although the last test was good', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2027-01-01T10:00:00Z') });
+  reply = byStep();
+  const ask = await tester();
+  assert.equal((await ask()).works, true);
+  t.mock.timers.setTime(Date.parse('2027-01-01T23:00:00Z'));
+  await ask();
+  assert.equal(asked.length, 3);
+  reply = refusal(400, 'invalid_request_error', 'Your credit balance is too low');
+  t.mock.timers.setTime(Date.parse('2027-01-02T10:00:00Z'));
+  const said = await ask();
+  assert.equal(said.works, false);
+  assert.match(said.detail, /no credit left/);
+  // A refused account is one free question, not three.
+  assert.equal(asked.length, 4);
+});
+
+test('a key pasted with curly quotes is called what it is', async () => {
+  process.env.ANTHROPIC_API_KEY = '\u201cfixture-key\u201d';
+  const said = await (await tester())();
+  assert.equal(said.works, false);
+  assert.match(said.detail, /key was not accepted/);
+  assert.equal((await post()).body.code, 'off');
+  assert.equal(asked.length, 0);
 });
 
 test('switched off, the test asks nothing', async () => {

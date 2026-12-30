@@ -335,7 +335,10 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
         loud: loud.current,
         signal: controller.signal,
         onProgress: (done, doing) => { if (!controller.signal.aborted) setWatch({ done, doing }); },
-        onKits: (kits) => { if (!controller.signal.aborted && latest.current.crossed(kits.colours) === null) setWhose(kits); },
+        onKits: (kits) => {
+          setTrouble(""); // it has just answered
+          if (!controller.signal.aborted && latest.current.crossed(kits.colours) === null) setWhose(kits);
+        },
       });
       if (controller.signal.aborted) return;
       latest.current.finish(seen);

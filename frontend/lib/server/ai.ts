@@ -80,7 +80,7 @@ function closed(e: InstanceType<typeof Anthropic.APIError>): string | null {
   if (/spend_limit_reached$/.test(code) || says(/usage limits/i))
     return "The monthly spending limit of this site's AI account is used up. The owner can raise it in the Anthropic Console.";
   if (e.status === 402 || says(/credit|billing/i)) return "This site's AI account has no credit left. The owner can add some in the Anthropic Console.";
-  if (e.status === 401) return "This site's AI key was not accepted. The owner has to check ANTHROPIC_API_KEY in Vercel, then redeploy.";
+  if (e.status === 401) return KEY_REFUSED;
   if (e.status === 403 || e.status === 404 || says(/retention/i))
     return "This site's AI account may not use this AI model. The owner has to check the key's workspace and its data retention in the Anthropic Console.";
   // Only a picture is worth going on without. Anything else would be refused for every question.
@@ -89,12 +89,17 @@ function closed(e: InstanceType<typeof Anthropic.APIError>): string | null {
   return null;
 }
 
+const KEY_REFUSED = "This site's AI key was not accepted. The owner has to check ANTHROPIC_API_KEY in Vercel, then redeploy.";
+
 type Question = { step: Step; pictures: Buffer[]; times: number[]; kits: [string, string]; hint: string };
 /** Puts one question to the AI. Throws `NoAnswer` when there is none. */
 export async function askAI({ step, pictures, times, kits, hint }: Question, { signal, timeout = 240_000 }: { signal?: AbortSignal; timeout?: number } = {}) {
+  const apiKey = process.env.ANTHROPIC_API_KEY!.trim();
+  // Curly quotes or a space from a notes app: such a key cannot even be sent.
+  if (!/^[\x21-\x7e]+$/.test(apiKey)) throw new NoAnswer(503, KEY_REFUSED, "off");
   try {
     // The browser asks again where that makes sense. Doing it here would keep it from hearing why.
-    const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY!.trim(), timeout, maxRetries: 0 });
+    const client = new Anthropic({ apiKey, timeout, maxRetries: 0 });
     const answer = await client.beta.messages.parse(
       {
         model: MODEL,
