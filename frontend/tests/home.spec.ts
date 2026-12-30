@@ -55,10 +55,11 @@ test("on a phone the video stays in sight above the tagging buttons, which never
   const goal = page.getByRole("button", { name: "Goal", exact: true });
   await goal.scrollIntoViewIfNeeded();
   await expect(page.locator("video").first()).toBeInViewport({ ratio: 0.9 });
-  const before = (await goal.boundingBox())!.y;
-  await goal.click();
+  const at = (await goal.boundingBox())!;
+  // As a finger does it: `click()` may scroll the page itself first, which would look like the button moving.
+  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
   await expect(page.getByTestId("reel-score")).toHaveText(["1", "0"]);
-  expect((await goal.boundingBox())!.y).toBe(before);
+  expect((await goal.boundingBox())!.y).toBe(at.y);
 });
 
 test("a name being typed is never cut off, and its letters never tag anything", async ({ page }) => {
