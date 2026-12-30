@@ -4,7 +4,7 @@ import { ChevronDown, Download, Film, Flag, Loader2, Pause, Play, Share2 } from 
 import { ACCESS_CODE_CHARACTERS, cleanAccessCode, clockTime, setVisionAccessCode, sizeLabel, visionAccessCode } from "@/lib/review/vision";
 import { ReelError, cutReel, measureSeconds, takesExtras, type ReelFile, type ReelQuality } from "@/lib/reel/cut";
 import {
-  CLIP_AFTER, CLIP_BEFORE, CLIP_BEFORE_AFTERMATH, DEFAULT_COLOURS, DEFAULT_TEAMS, KINDS, KIT_COLOURS, MAX_MOMENTS, NEW_MATCH, byTime, clipsFor, finalScore, hasSide, kindLabel, loadReel, reelFileName, reelKey, reelSeconds,
+  CLIP_AFTER, CLIP_BEFORE, CLIP_BEFORE_AFTERMATH, DEFAULT_COLOURS, DEFAULT_TEAMS, KINDS, KIT_COLOURS, MAX_MOMENTS, LEAVING, byTime, clipsFor, finalScore, hasSide, kindLabel, loadReel, reelFileName, reelKey, reelSeconds,
   reelSummary, saveReel, scoreKnown, shareSeconds,
   type Moment, type MomentKind, type ReelMatch, type Side,
 } from "@/lib/reel/reel";
@@ -158,6 +158,23 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
   }, [canWatch]);
   const full = used || !can || toolsOpen || !!watch || !!watched || heard !== null || moments.length > 0;
   useEffect(() => { if (file && full) setUsed(true); }, [file, full]);
+  /** The AI waits for an answer. */
+  const question = !!whose || (!!watched && toCheck.length > 0);
+  // It is asked at the top, under the video. Whoever has scrolled on would wait for highlights that wait for them.
+  useEffect(() => {
+    if (!question) return;
+    const field = document.activeElement;
+    const typing = field instanceof HTMLInputElement && !["range", "checkbox", "file"].includes(field.type);
+    const show = () => {
+      if (typing) field.blur(); // a phone's keyboard covers it too
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    };
+    if (!typing) return show();
+    let timer = setTimeout(show, 1500);
+    const wait = () => { clearTimeout(timer); timer = setTimeout(show, 1500); };
+    field.addEventListener("input", wait);
+    return () => { clearTimeout(timer); field.removeEventListener("input", wait); };
+  }, [question]);
   // A phone that goes to sleep stops cutting pictures and making the video.
   const busy = watch !== null || makeNext || progress !== null;
   useEffect(() => (busy ? holdWakeLock() : undefined), [busy]);
@@ -199,16 +216,21 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     setStatus(earlier?.moments.length ? `Your ${earlier.moments.length} tagged moments are back.` : "");
   }
 
-  // The menu's link to this page would change nothing while a match is open.
+  // A match lives on this page only: the menu must not throw one away that is being worked on, and its links to
+  // this page would change nothing.
   useEffect(() => {
-    const again = () => {
+    const leave = (e: Event) => {
       if (!file) return;
-      if ((watching.current || building.current) && !confirm("Stop working on this match? What the AI has seen so far is kept.")) return;
+      const stay = !!(watching.current || building.current) && !confirm("Stop working on this match? What the AI has seen so far is kept.");
+      const here = (e as CustomEvent<string>).detail;
+      if (!stay && here !== "/" && here !== "/reel") return;
+      e.preventDefault();
+      if (stay) return;
       choose(null);
       window.scrollTo(0, 0);
     };
-    window.addEventListener(NEW_MATCH, again);
-    return () => window.removeEventListener(NEW_MATCH, again);
+    window.addEventListener(LEAVING, leave);
+    return () => window.removeEventListener(LEAVING, leave);
   });
 
   const seek = useCallback((t: number) => {
@@ -277,7 +299,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     if (other === null) {
       held.current = seen;
       setWhose(seen);
-      return setStatus("");
+      return setStatus("One question before your highlights.");
     }
     held.current = null;
     setWhose(null);
@@ -301,6 +323,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     setMakeNext(all && merged.moments.length > 0);
     setStatus(
       !all ? "The AI has watched most of your match."
+        : merged.moments.some((m) => m.kind === "found") ? "The AI has watched your match. Check what it was not sure of."
         : merged.moments.length ? "The AI has watched your match." : "The AI has watched your match and saw no goals or shots.",
     );
   }
@@ -325,6 +348,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     setAskCode(false);
     setStatus("");
     setWatch({ done: 0, doing: "Getting ready" });
+    setToolsOpen(false); // what comes next belongs in sight
     const paid = paidFor(reelKey(file), colours);
     turned.current = (watched && paid.flipped) ?? null; // the rest goes the way round of what is already there
     loud.current = listenForMoments(file, duration, { signal: controller.signal }).catch(() => []);

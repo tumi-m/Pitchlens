@@ -482,3 +482,42 @@ test("a watched match is kept under Your matches", async ({ page }) => {
   await kept.getByText("Stats", { exact: true }).click();
   await expect(kept).toContainText("0Shots1");
 });
+
+test("a question is brought into sight for whoever has scrolled on, once they stop typing", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 664 });
+  let go = () => {};
+  const held = new Promise<void>((done) => { go = done; });
+  await ai(page, { stretch: async () => { await held; return { events: [{ t: 20, kind: "goal", team: "B", note: "" }], ball: [] }; } });
+  await start(page);
+  await page.getByLabel("Team 1").fill("Lio");
+  await page.evaluate(() => window.scrollTo(0, 400));
+  go();
+  await page.waitForTimeout(300);
+  await page.getByLabel("Team 1").pressSequentially("ns", { delay: 100 });
+  await expect(page.getByLabel("Team 1")).toHaveValue("Lions");
+  const question = page.getByRole("region", { name: "Which kit" });
+  await expect(question.getByRole("button", { name: /Black/ })).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => question.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + 20, box.y + 12)) && box.bottom <= innerHeight;
+  })).toBe(true);
+  await question.getByRole("button", { name: /Black/ }).click();
+  await expect(page.getByTestId("reel-ready")).toBeInViewport({ timeout: 30_000, ratio: 0.3 });
+});
+
+test("the menu asks before it leaves a match the AI is watching", async ({ page }) => {
+  await ai(page, { stretch: () => new Promise(() => {}) });
+  await page.setViewportSize({ width: 1280, height: 620 });
+  await start(page);
+  const watching = page.getByRole("progressbar", { name: "Watching" });
+  await expect(watching).toBeVisible();
+  let asked = 0;
+  page.on("dialog", (d) => { asked++; void (asked < 3 ? d.dismiss() : d.accept()); });
+  await page.getByRole("link", { name: "Your matches" }).click();
+  await page.getByRole("link", { name: "New match", exact: true }).click();
+  await expect(watching).toBeVisible();
+  await expect(page).toHaveURL(/\/reel$/);
+  await page.getByRole("link", { name: "Your matches" }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  expect(asked).toBe(3);
+});
