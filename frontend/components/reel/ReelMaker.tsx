@@ -10,6 +10,7 @@ import {
 } from "@/lib/reel/reel";
 import { CannotListen, listenForMoments } from "@/lib/reel/listen";
 import { holdVideo, inSight, metered } from "@/lib/reel/device";
+import { ReaderMissing, videoReader } from "@/lib/reel/reader";
 import { WatchError, carriesOn, halfWatched, keepPaid, megabytesToSend, paidFor, watchMatch, type KitsSeen, type WatchResult } from "@/lib/reel/watch";
 import { flip, merge, unfinished, type Watched } from "@/lib/reel/watched";
 import { holdWakeLock } from "@/lib/wakeLock";
@@ -261,13 +262,29 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
   async function loaded(el: HTMLVideoElement, of: File) {
     el.playbackRate = speed;
     let length = el.duration;
-    if (!Number.isFinite(length)) length = await measureSeconds(of).catch(() => 0);
+    let unread = "This recording does not say how long it is. Save it again as an MP4 and choose that.";
+    if (!Number.isFinite(length)) {
+      const reading = "Reading the video…";
+      setStatus(reading);
+      length = await measureSeconds(of).catch((e) => {
+        if (e instanceof ReaderMissing) unread = e.message;
+        return 0;
+      });
+      setStatus((now) => (now === reading ? "" : now));
+    }
     if (player.current !== el || el.src !== url) return; // another video was chosen meanwhile
     setDuration(length);
-    if (!length) fail("This recording does not say how long it is. Save it again as an MP4 and choose that.");
-    const can = await takesExtras(of).catch(() => true); // what is wrong with the file is said when it is cut
-    if (player.current === el && el.src === url) setExtras(can);
+    if (!length) fail(unread);
+    // What is wrong with the file is said when it is cut. What the page itself lacks is asked for as long as the video is open.
+    for (let can: boolean | null = null; can === null; ) {
+      can = await takesExtras(of).catch((e) => (e instanceof ReaderMissing ? null : true));
+      if (player.current !== el || el.src !== url) return;
+      if (can === null) await new Promise((done) => setTimeout(done, 10_000));
+      else setExtras(can);
+    }
   }
+  // It comes before it is needed: then a line that breaks once a video is chosen does not matter.
+  useEffect(() => void videoReader().catch(() => {}), []);
   // Nobody should have to watch a whole match to find ten clips. Where the AI can watch, it does more
   // than listening can, and starts with a tap. Once per video, and never over someone's own tags.
   const listened = useRef<File | null>(null);
@@ -426,7 +443,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
       setCode("");
       setAskCode(true);
     }
-    fail(e instanceof WatchError ? e.message : "The AI could not watch this video in this browser.");
+    fail(e instanceof WatchError || e instanceof ReaderMissing ? e.message : "The AI could not watch this video in this browser.");
   }
   function answerKit(kit: 0 | 1) {
     remember(kit !== asked);
@@ -439,6 +456,8 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
     listening.current?.abort();
     const controller = new AbortController();
     listening.current = controller;
+    setError(null);
+    setStatus("");
     setHeard(0);
     try {
       const times = await listenForMoments(of, length, { signal: controller.signal, onProgress: (p) => setHeard(p) });
@@ -455,6 +474,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
         : "No moment was much louder than the rest. Tag them yourself."));
     } catch (e) {
       if (controller.signal.aborted) return;
+      if (e instanceof ReaderMissing) return fail(e.message);
       if (!(e instanceof CannotListen)) console.error(e);
       setStatus((now) => now || "This video's sound cannot be searched here. Tag the moments yourself.");
     } finally {
@@ -562,7 +582,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
       setStatus(latest.current.question && latest.current.whole ? "Your highlights are ready. Answer the question and they get the score too." : "Your highlights are ready.");
       if (tapped) requestAnimationFrame(() => results.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     } catch (e) {
-      if (!controller.signal.aborted && watched && !tapped && !again.current && !(e instanceof ReelError)) {
+      if (!controller.signal.aborted && watched && !tapped && !again.current && !(e instanceof ReelError || e instanceof ReaderMissing)) {
         // Nobody was watching: a phone that was locked or showed another app takes the encoder away. Once more, when it is back.
         console.warn(e);
         again.current = true;
@@ -574,7 +594,7 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
         // Said where the progress was: nobody looks below the list for a video that made itself.
         const by = watched && !tapped ? "video" : "make";
         fail(
-          e instanceof ReelError
+          e instanceof ReelError || e instanceof ReaderMissing
             ? e.message
             : quality === "share"
               ? "The highlights could not be made in this browser. Try the original-quality version, or another browser."
@@ -917,9 +937,9 @@ export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode 
           )}
           {toolbox}
           <p role="status" className="text-sm text-pitch-green min-h-5">{status}</p>
-          {can && !watch && !whose && heard === null && !moments.length && (
+          {(can || error) && !watch && !whose && heard === null && !moments.length && (
             <button className="pitch-button-ghost w-full min-h-11" disabled={!duration} onClick={() => void listen(file, duration)}>
-              {watched ? "Find the loud moments instead" : "Only find the loud moments, without sending anything"}
+              {watched ? "Find the loud moments instead" : can ? "Only find the loud moments, without sending anything" : "Find the loud moments"}
             </button>
           )}
         </div>

@@ -98,6 +98,83 @@ for (const from of ["/", "/upload"])
     else await expect(page.getByText("reel.mp4").first()).toBeVisible({ timeout: 15_000 });
   });
 
+/** The part that reads videos: the only files that come after the page's own, named by a number and a dot. */
+const READER = /_next\/static\/chunks\/\w+\.[0-9a-f]+\.js/;
+const GONE = { status: 403, contentType: "text/html", body: "<html>" };
+const noReader = (page: Page) => page.getByRole("alert").filter({ hasText: "The part of this page that reads videos has not arrived." });
+
+test("the part that reads videos comes before a video is chosen, so a line that breaks then does no harm", async ({ page }) => {
+  await ai(page);
+  const read = page.waitForResponse(READER);
+  await page.goto("/reel");
+  await read;
+  await page.waitForLoadState("networkidle");
+  await page.route(READER, (r) => r.abort());
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await page.getByLabel("Access code").fill("let-me-in");
+  await page.getByRole("button", { name: "Watch the match for me" }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 40_000 });
+});
+
+test("the part that reads videos is asked for again when it is lost on the way", async ({ page }) => {
+  await ai(page);
+  let left = 6;
+  await page.route(READER, (r) => (left-- > 0 ? r.fulfill(GONE) : r.continue()));
+  await start(page);
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 40_000 });
+  expect(left).toBeLessThan(0);
+});
+
+test("the part that reads videos is named when it never arrives, and another tap works once the line is back", async ({ page }) => {
+  const asked = await ai(page);
+  let gone = true;
+  await page.route(READER, (r) => (gone ? r.fulfill(GONE) : r.continue()));
+  await start(page);
+  await expect(noReader(page)).toBeVisible({ timeout: 40_000 });
+  expect(asked).toHaveLength(0);
+  gone = false;
+  await page.getByRole("button", { name: "Watch the match for me" }).click();
+  await expect(page.getByTestId("reel-ready")).toBeVisible({ timeout: 40_000 });
+  await expect(noReader(page)).toHaveCount(0);
+});
+
+test("when the part that reads videos goes silent on the way, the page does not wait for ever", async ({ page }) => {
+  await page.clock.install();
+  await ai(page);
+  await page.route(READER, () => {});
+  await start(page);
+  await expect(page.getByText("Getting ready").first()).toBeVisible();
+  await page.clock.fastForward(46_000);
+  await expect(noReader(page)).toBeVisible();
+});
+
+test("Cancel works while the part that reads videos is still on its way", async ({ page }) => {
+  await ai(page);
+  await page.route(READER, () => {});
+  await page.goto("/reel");
+  await expect(page.getByText(/AI watches the match/)).toBeVisible();
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await unfold(page);
+  await page.getByRole("button", { name: /^Goal/ }).first().click();
+  await page.getByRole("button", { name: /^Make highlights/ }).click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: /^Make highlights/ })).toBeVisible({ timeout: 2000 });
+  await expect(page.getByText(/Making your highlights/)).toHaveCount(0);
+});
+
+test("without the AI, a lost reader is said out loud, and forgotten once it works", async ({ page }) => {
+  let gone = true;
+  await page.route("**/api/watch", (r) => r.fulfill({ json: { available: false, needs: null } }));
+  await page.route(READER, (r) => (gone ? r.fulfill(GONE) : r.continue()));
+  await page.goto("/reel");
+  await page.getByLabel("Match video").setInputFiles(VIDEO);
+  await expect(noReader(page)).toBeVisible({ timeout: 40_000 });
+  gone = false;
+  await page.getByRole("button", { name: /loud moments/ }).click();
+  await expect(noReader(page)).toHaveCount(0);
+  await expect(page.getByText(/Found \d+ loud moment|No moment was much louder/)).toBeVisible({ timeout: 20_000 });
+});
+
 test("an answer that takes long, or whose connection breaks, is fetched and not asked for again", async ({ page }) => {
   const asked = await ai(page);
   const names: string[] = [];

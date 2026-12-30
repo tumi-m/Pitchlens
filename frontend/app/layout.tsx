@@ -1,8 +1,11 @@
 import type { Metadata, Viewport } from 'next';
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
 import './globals.css';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from '@/components/auth/AuthProvider';
 import { AccessCodePrompt } from '@/components/vision/AccessCodePrompt';
+import { PageGuard, PageRuns } from '@/components/ui/PageLoad';
 
 export const metadata: Metadata = {
   title: { default: 'Pitchlens', template: '%s | Pitchlens' },
@@ -27,13 +30,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <PageGuard />
       </head>
       <body className="min-h-screen bg-pitch-black text-pitch-white">
           <AuthProvider>
             {children}
             <AccessCodePrompt />
+            <PageRuns />
             <Toaster
               position="bottom-right"
               toastOptions={{
