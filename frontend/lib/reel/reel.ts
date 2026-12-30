@@ -250,8 +250,8 @@ export function loadReel(key: string): ReelMatch | null {
   return { teams: [String(saved.teams[0] ?? ""), String(saved.teams[1] ?? "")], colours: [colour(0), colour(1)], moments, kickOff, watched: goodWatched(saved.watched) };
 }
 
-/** Tells an open match page to start again: a link to the page someone is on changes nothing. */
-export const NEW_MATCH = "pitchlens-new-match";
+/** Says that a menu link was tapped, with where it goes. An open match can hold it back. */
+export const LEAVING = "pitchlens-leaving";
 
 /** The matches made on this device, newest first: watched by the AI or tagged by hand. */
 export const savedReels = () =>
