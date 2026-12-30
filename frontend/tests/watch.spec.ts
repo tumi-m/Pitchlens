@@ -84,6 +84,20 @@ test("with the code on this device, choosing the video is all there is to do", a
   await expect(page.getByTestId("reel-score")).toHaveText(["0", "1"]);
 });
 
+for (const from of ["/", "/upload"])
+  test(`a video chosen on ${from} before the page's code has arrived is not lost`, async ({ page }) => {
+    await ai(page);
+    // A slow line: the page can be seen and tapped, and its code comes later.
+    let arrive = () => {};
+    const code = new Promise<void>((done) => { arrive = done; });
+    await page.route("**/_next/static/chunks/**", async (route) => { await code; await route.continue(); });
+    await page.goto(from, { waitUntil: "commit" });
+    await page.getByLabel("Match video").first().setInputFiles(VIDEO);
+    arrive();
+    if (from === "/") await expect(page.getByRole("button", { name: "Watch the match for me" })).toBeVisible({ timeout: 15_000 });
+    else await expect(page.getByText("reel.mp4").first()).toBeVisible({ timeout: 15_000 });
+  });
+
 test("an answer that takes long, or whose connection breaks, is fetched and not asked for again", async ({ page }) => {
   const asked = await ai(page);
   const names: string[] = [];

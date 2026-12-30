@@ -22,6 +22,7 @@ import { Stripe } from "./Kit";
 import { Poster } from "./Poster";
 import { Scoreboard } from "./Scoreboard";
 import { Scrubber } from "./Scrubber";
+import { useEarlyChoice } from "@/lib/hooks/useEarlyChoice";
 
 const SPEEDS = [1, 2, 4];
 /** The original-quality reel is built in memory: past this a phone runs out. */
@@ -33,6 +34,7 @@ const swap = <T,>(pair: [T, T], side: Side, value: T): [T, T] => (side === 0 ? [
 
 /** `ai`: whether this site's AI was on when the page was built, until the site has answered. `children`: more to read before a video is chosen. */
 export function ReelMaker({ ai, children }: { ai: boolean; children?: ReactNode }) {
+  useEarlyChoice();
   const player = useRef<HTMLVideoElement>(null);
   const building = useRef<AbortController | null>(null);
   const listening = useRef<AbortController | null>(null);
