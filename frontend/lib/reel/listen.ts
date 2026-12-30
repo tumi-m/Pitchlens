@@ -1,4 +1,5 @@
 import type { EncodedPacket } from "mediabunny";
+import { videoReader } from "./reader";
 
 /**
  * Finds the moments worth a look by ear: people shout when something happens.
@@ -69,7 +70,7 @@ export async function listenForMoments(
   options: { signal?: AbortSignal; onProgress?: (fraction: number) => void } = {},
 ): Promise<number[]> {
   const { signal, onProgress } = options;
-  const mb = await import("mediabunny");
+  const mb = await videoReader(signal);
   const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
   try {
     const audio = await input.getPrimaryAudioTrack();

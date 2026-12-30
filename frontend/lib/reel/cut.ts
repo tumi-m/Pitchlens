@@ -1,4 +1,5 @@
 import type { EncodedPacket, InputAudioTrack, InputVideoTrack, VideoCodec } from "mediabunny";
+import { videoReader } from "./reader";
 import { drawClosing, drawOpening, drawOverlay } from "./graphics";
 import {
   CLOSING_SECONDS, DEFAULT_COLOURS, OPENING_SECONDS, REPLAY_SLOWDOWN, reelSeconds, replayFor, scoreKnown, shareSeconds,
@@ -95,7 +96,7 @@ async function soundOf(mb: Mediabunny, input: InstanceType<Mediabunny["Input"]>)
  * as sound that runs ahead of the picture from the first card on, or none, would be worse.
  */
 export async function takesExtras(file: Blob): Promise<boolean> {
-  const mb = await import("mediabunny");
+  const mb = await videoReader();
   const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
   try {
     const sound = await soundOf(mb, input);
@@ -107,7 +108,7 @@ export async function takesExtras(file: Blob): Promise<boolean> {
 
 /** For recordings that do not store their length (some browser and screen recorders). */
 export async function measureSeconds(file: Blob): Promise<number> {
-  const mb = await import("mediabunny");
+  const mb = await videoReader();
   const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
   try {
     return await input.computeDuration();
@@ -126,7 +127,7 @@ export async function cutReel(
   const { signal, onProgress, replays = true } = options;
   const match: ReelMatch = { ...tagged, colours: tagged.colours ?? DEFAULT_COLOURS };
   if (!clips.length) throw new ReelError("Tag at least one moment first.");
-  const mb = await import("mediabunny");
+  const mb = await videoReader(signal);
   const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
   let output: InstanceType<typeof mb.Output> | null = null;
   try {

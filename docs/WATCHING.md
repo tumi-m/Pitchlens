@@ -52,6 +52,9 @@ A request is answered within 25 seconds: with the answer, or with 202, "still wo
 | The AI has no usable answer to a question | It is asked once more. Then the rest goes on without it, and only a tap asks it again |
 | The AI fails again and again on one question, quickly or slowly | After four failures the others go first. After three rounds without any success the page says which part is missing |
 | The page is loaded again on a slow line | It remembers in what words each question went out, and asks in the same words before it cuts new ones |
+| One of the page's own files does not arrive | The page loads itself again, once. If that does not help, or a video was already being chosen, it says so and offers a button. After 25 seconds without a sign it says that it is still loading |
+| A video is chosen before the page's code has arrived | The page says that it opens as soon as it can, and opens it |
+| The part that reads videos does not arrive | It is fetched as soon as the page runs, before a video is chosen, and asked for four times. After ten seconds of failures, or 45 of silence, the page says so, and another tap tries again |
 | The same video in two tabs | One watches, the other says so |
 | The credit runs out | The page says so and stops. The self-test is made again, also if it was good before |
 

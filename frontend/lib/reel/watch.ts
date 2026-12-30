@@ -1,3 +1,4 @@
+import { videoReader } from "./reader";
 import { DEFAULT_COLOURS, KIT_COLOURS, loadReel, type Moment } from "./reel";
 import {
   LOOK_BACK, candidates, matchStart, momentsFrom, once, outsideShootOut, passedOver, questionHead, searches, summarise, unchecked, unfinished,
@@ -317,7 +318,7 @@ export async function watchMatch(
   },
 ): Promise<WatchResult> {
   const { code, paid, signal, onProgress, loud } = options;
-  const mb = await import("mediabunny");
+  const mb = await videoReader(signal);
   const input = new mb.Input({ source: new mb.BlobSource(file), formats: mb.ALL_FORMATS });
   const stop = new AbortController();
   const cancel = () => stop.abort(signal?.reason);

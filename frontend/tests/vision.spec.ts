@@ -1092,7 +1092,7 @@ test("the privacy page names the processors and shows the server's retention", a
   await expect(page.getByRole("heading", { name: "Privacy", exact: true })).toBeVisible();
   await expect(page.getByTestId("privacy-retention")).toHaveText("Uploaded footage is deleted after 7 days.");
   const main = page.locator("main");
-  for (const name of ["Vercel", "Railway", "Modal", "YouTube", "Roboflow", "Paystack", "Firebase", "Google Fonts"])
+  for (const name of ["Vercel", "Railway", "Modal", "YouTube", "Roboflow", "Paystack", "Firebase"])
     await expect(main).toContainText(name);
   await expect(main).toContainText("six sample frames");
   await expect(main).toContainText("Delete analysis and footage");

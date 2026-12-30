@@ -22,7 +22,6 @@ const PROCESSORS: [string, string][] = [
   ],
   ["Paystack", "At checkout: your email address and payment details. Card details are entered with Paystack, never on Pitchlens."],
   ["Firebase", "Only when sign-in is set up on this site: your email address, name and photo, for your account."],
-  ["Google Fonts", "The site's fonts are loaded from Google on each page view."],
 ];
 
 export default function PrivacyPage() {
